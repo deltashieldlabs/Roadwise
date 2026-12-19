@@ -1,0 +1,555 @@
+import './style.css'
+
+const app = document.querySelector<HTMLDivElement>('#app')
+
+if (!app) {
+  throw new Error('App root element was not found.')
+}
+
+app.innerHTML = `
+  <div class="app-shell">
+    <header class="topbar">
+      <a class="brand" href="#" aria-label="Roadwise home">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" fill="none">
+            <path d="M12 4h8l8 24h-7l-1.6-5h-6.8L11 28H4l8-24Z" fill="currentColor"/>
+            <path d="m16 9-1.5 5h3L16 9Zm0 9-1.2 3h2.4L16 18Z" fill="#101611"/>
+          </svg>
+        </span>
+        <span class="brand-name">roadwise<span>.</span></span>
+      </a>
+      <div class="topbar-note"><span class="status-dot"></span> PHONE-ONLY DRIVER ASSIST</div>
+    </header>
+
+    <main>
+      <section class="intro">
+        <div>
+          <p class="eyebrow">YOUR DRIVE, WITH MORE AWARENESS</p>
+          <h1>A clearer view<br />of the road ahead.</h1>
+          <p class="intro-copy">Camera-based assistance for Indian roads. Designed to run on your phone, with no extra hardware.</p>
+        </div>
+        <div class="prototype-tag"><span>01</span> EARLY ACCESS BUILD</div>
+      </section>
+
+      <section class="drive-grid" aria-label="Driver assistance controls">
+        <div class="camera-panel panel">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">ROAD VIEW</p>
+              <h2>Forward camera</h2>
+            </div>
+            <span id="camera-state" class="state-pill"><span class="state-light"></span> CAMERA OFF</span>
+          </div>
+
+          <div class="camera-frame">
+            <video id="camera-feed" autoplay muted playsinline aria-label="Live phone camera preview"></video>
+            <canvas id="detection-canvas" aria-hidden="true"></canvas>
+            <div id="camera-placeholder" class="camera-placeholder">
+              <div class="camera-icon" aria-hidden="true">
+                <svg viewBox="0 0 48 48" fill="none">
+                  <rect x="5" y="12" width="38" height="27" rx="5" stroke="currentColor" stroke-width="2"/>
+                  <path d="m16 12 3-5h10l3 5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+                  <circle cx="24" cy="25.5" r="7" stroke="currentColor" stroke-width="2"/>
+                </svg>
+              </div>
+              <strong>Camera preview will appear here</strong>
+              <span>Mount your phone securely with the rear camera facing the road.</span>
+            </div>
+            <div class="camera-overlay">
+              <span class="preview-label"><span class="record-dot"></span> PREVIEW ONLY</span>
+              <span id="view-mode-label" class="view-label">NATURAL VIEW</span>
+            </div>
+            <div id="hazard-alert" class="hazard-alert" role="status" aria-live="polite">
+              <span class="hazard-alert-dot"></span>
+              <span id="hazard-alert-text">HAZARD DETECTION OFF</span>
+            </div>
+          </div>
+
+          <div class="camera-controls">
+            <button id="camera-toggle" class="button button-primary" type="button">
+              <svg class="button-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M7.5 5.5 14 10l-6.5 4.5v-9Z" fill="currentColor"/></svg>
+              Start camera
+            </button>
+            <div class="view-controls" role="group" aria-label="Camera preview appearance">
+              <button class="view-button is-selected" type="button" data-view-mode="natural" aria-pressed="true">Natural</button>
+              <button class="view-button" type="button" data-view-mode="contrast" aria-pressed="false">Contrast</button>
+              <button class="view-button" type="button" data-view-mode="night" aria-pressed="false">Night</button>
+            </div>
+            <button id="detection-toggle" class="button button-secondary" type="button">Start hazard assist</button>
+          </div>
+          <p id="camera-message" class="inline-message" role="status">Camera is off. Start it when the phone is safely mounted.</p>
+          <p class="fine-print">Contrast and night modes only change the preview; they do not restore visibility through fog or darkness.</p>
+          <div class="hazard-test-panel" aria-label="Hazard detection test symbols">
+            <div class="hazard-test-heading">
+              <span>LIVE SYMBOL TEST</span>
+              <small>Simulates an AI detection</small>
+            </div>
+            <div class="hazard-test-controls">
+              <button type="button" class="hazard-test-button" data-hazard="Pothole detected ahead">
+                <span aria-hidden="true">⌁</span> Pothole
+              </button>
+              <button type="button" class="hazard-test-button" data-hazard="Speed breaker detected ahead">
+                <span aria-hidden="true">⌃</span> Speed breaker
+              </button>
+              <button type="button" class="hazard-test-button" data-hazard="Stop road sign detected">
+                <span aria-hidden="true">!</span> Road sign
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <aside class="assist-panel panel">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">ASSIST STATUS</p>
+              <h2>What’s active</h2>
+            </div>
+            <span class="beta-chip">BETA</span>
+          </div>
+
+          <div class="readiness-card">
+            <div class="readiness-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none"><path d="M12 3 21 19H3L12 3Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M12 9v4m0 3h.01" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+            </div>
+            <div>
+              <strong>Experimental hazard assist</strong>
+              <p id="detection-status">Uses motion and frame texture; not a trained pothole model.</p>
+            </div>
+          </div>
+
+          <div class="metric-list">
+            <div class="metric-row">
+              <span class="metric-name"><span class="metric-icon">↗</span> GPS speed</span>
+              <strong id="gps-speed" class="metric-value">-- <small>km/h</small></strong>
+            </div>
+            <div class="metric-row">
+              <span class="metric-name"><span class="metric-icon">⌁</span> Phone movement</span>
+              <strong id="motion-reading" class="metric-value">-- <small>m/s²</small></strong>
+            </div>
+          </div>
+
+          <button id="sensor-toggle" class="button button-secondary" type="button">Enable phone sensors</button>
+          <p id="sensor-message" class="inline-message" role="status">GPS and motion access are optional and only requested when enabled.</p>
+
+          <div class="voice-row">
+            <div>
+              <strong>Voice announcements</strong>
+              <span id="voice-status">Test your phone’s speech output</span>
+            </div>
+            <button id="voice-test" class="icon-button" type="button" aria-label="Test voice announcement" title="Test voice announcement">
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 10v4h4l5 4V6l-5 4H4Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M17 9a5 5 0 0 1 0 6m2.5-8.5a8.5 8.5 0 0 1 0 11" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+            </button>
+          </div>
+        </aside>
+      </section>
+
+      <section class="features-section">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">BUILT FOR THE ROAD YOU KNOW</p>
+            <h2>Assistance we’re working toward</h2>
+          </div>
+          <span class="section-caption">Automatic detection requires validated on-device models.</span>
+        </div>
+        <div class="feature-grid">
+          <article class="feature-card">
+            <span class="feature-symbol pothole-symbol" aria-hidden="true">⌁</span>
+            <div><h3>Potholes</h3><p>Road-surface hazard alerts</p></div>
+            <span class="feature-state">PLANNED</span>
+          </article>
+          <article class="feature-card">
+            <span class="feature-symbol bump-symbol" aria-hidden="true">⌃</span>
+            <div><h3>Speed breakers</h3><p>Marked and unmarked</p></div>
+            <span class="feature-state">PLANNED</span>
+          </article>
+          <article class="feature-card">
+            <span class="feature-symbol sign-symbol" aria-hidden="true">!</span>
+            <div><h3>Indian road signs</h3><p>Warnings, limits, and directions</p></div>
+            <span class="feature-state">PLANNED</span>
+          </article>
+        </div>
+      </section>
+
+      <div class="safety-note">
+        <span class="safety-icon" aria-hidden="true">i</span>
+        <p><strong>Drive with care.</strong> This prototype does not detect hazards or replace your attention. Keep your phone mounted, obey road signs, and never interact with the screen while driving.</p>
+      </div>
+    </main>
+    <footer><span>ROADWISE <span class="footer-dot">•</span> BUILT FOR MOBILE WEB</span><span>YOUR CAMERA STAYS ON THIS DEVICE</span></footer>
+  </div>
+`
+
+function requireElement<T extends Element>(selector: string): T {
+  const element = document.querySelector<T>(selector)
+  if (!element) throw new Error(`Required app element is missing: ${selector}`)
+  return element
+}
+
+const cameraFeed = requireElement<HTMLVideoElement>('#camera-feed')
+const cameraToggle = requireElement<HTMLButtonElement>('#camera-toggle')
+const cameraState = requireElement<HTMLSpanElement>('#camera-state')
+const cameraMessage = requireElement<HTMLParagraphElement>('#camera-message')
+const cameraPlaceholder = requireElement<HTMLDivElement>('#camera-placeholder')
+const viewModeLabel = requireElement<HTMLSpanElement>('#view-mode-label')
+const sensorToggle = requireElement<HTMLButtonElement>('#sensor-toggle')
+const sensorMessage = requireElement<HTMLParagraphElement>('#sensor-message')
+const gpsSpeed = requireElement<HTMLElement>('#gps-speed')
+const motionReading = requireElement<HTMLElement>('#motion-reading')
+const voiceStatus = requireElement<HTMLSpanElement>('#voice-status')
+const detectionToggle = requireElement<HTMLButtonElement>('#detection-toggle')
+const detectionStatus = requireElement<HTMLElement>('#detection-status')
+const hazardAlert = requireElement<HTMLDivElement>('#hazard-alert')
+const hazardAlertText = requireElement<HTMLElement>('#hazard-alert-text')
+const detectionCanvas = requireElement<HTMLCanvasElement>('#detection-canvas')
+const detectionContext = detectionCanvas.getContext('2d', { willReadFrequently: true })
+
+let cameraStream: MediaStream | null = null
+let locationWatchId: number | null = null
+let motionEnabled = false
+let hazardDetectionEnabled = false
+let lastHazardAnnouncement = 0
+let detectionFrameId: number | null = null
+let frameTextureChange = 0
+
+function setCameraStatus(active: boolean, message: string): void {
+  cameraState.classList.toggle('is-active', active)
+  cameraState.innerHTML = `<span class="state-light"></span> ${active ? 'CAMERA ON' : 'CAMERA OFF'}`
+  cameraToggle.innerHTML = active
+    ? '<svg class="button-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="5.5" y="5.5" width="9" height="9" rx="1" fill="currentColor"/></svg> Stop camera'
+    : '<svg class="button-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M7.5 5.5 14 10l-6.5 4.5v-9Z" fill="currentColor"/></svg> Start camera'
+  cameraPlaceholder.classList.toggle('is-hidden', active)
+  cameraMessage.textContent = message
+}
+
+async function startCamera(): Promise<void> {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    setCameraStatus(false, 'Camera access is unavailable in this browser. Use a current browser over HTTPS.')
+    return
+  }
+
+  cameraToggle.disabled = true
+  cameraMessage.textContent = 'Requesting camera permission…'
+
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: {
+        facingMode: { ideal: 'environment' },
+        width: { ideal: 1280 },
+        height: { ideal: 720 },
+      },
+    })
+    cameraStream = stream
+    cameraFeed.srcObject = stream
+    await cameraFeed.play()
+    setCameraStatus(true, 'Live preview is on. Automatic hazard and sign detection is not active.')
+    stream.getVideoTracks().forEach((track) => {
+      track.addEventListener('ended', () => {
+        if (cameraStream === stream) stopCamera('Camera access ended.')
+      })
+    })
+  } catch (error) {
+    const cameraError = error instanceof DOMException ? error.name : ''
+    const message =
+      cameraError === 'NotAllowedError' || cameraError === 'SecurityError'
+        ? 'Camera permission was not granted. Allow camera access in your browser settings to try again.'
+        : cameraError === 'NotFoundError'
+          ? 'No camera was found on this device.'
+          : cameraError === 'NotReadableError'
+            ? 'The camera is busy in another app. Close that app and try again.'
+            : 'Could not start the camera. Check browser permissions and try again.'
+    setCameraStatus(false, message)
+    cameraStream?.getTracks().forEach((track) => track.stop())
+    cameraStream = null
+    cameraFeed.srcObject = null
+  } finally {
+    cameraToggle.disabled = false
+  }
+}
+
+function stopCamera(message = 'Camera is off. Start it when the phone is safely mounted.'): void {
+  cameraStream?.getTracks().forEach((track) => track.stop())
+  cameraStream = null
+  cameraFeed.srcObject = null
+  stopHazardDetection()
+  setCameraStatus(false, message)
+}
+
+cameraToggle.addEventListener('click', () => {
+  if (cameraStream) {
+    stopCamera()
+  } else {
+    void startCamera()
+  }
+})
+
+const viewModeNames: Record<string, string> = {
+  natural: 'NATURAL VIEW',
+  contrast: 'CONTRAST PREVIEW',
+  night: 'NIGHT PREVIEW',
+}
+
+document.querySelectorAll<HTMLButtonElement>('[data-view-mode]').forEach((button) => {
+  button.addEventListener('click', () => {
+    const mode = button.dataset.viewMode
+    if (!mode || !viewModeNames[mode]) return
+
+    cameraFeed.classList.remove('view-contrast', 'view-night')
+    if (mode === 'contrast') cameraFeed.classList.add('view-contrast')
+    if (mode === 'night') cameraFeed.classList.add('view-night')
+
+    document.querySelectorAll<HTMLButtonElement>('[data-view-mode]').forEach((control) => {
+      const selected = control === button
+      control.classList.toggle('is-selected', selected)
+      control.setAttribute('aria-pressed', String(selected))
+    })
+    viewModeLabel.textContent = viewModeNames[mode]
+  })
+})
+
+function setSensorStatus(message: string): void {
+  sensorMessage.textContent = message
+  const isActive = locationWatchId !== null || motionEnabled
+  sensorToggle.textContent = isActive ? 'Stop phone sensors' : 'Enable phone sensors'
+}
+
+function stopSensors(): void {
+  if (locationWatchId !== null) {
+    navigator.geolocation.clearWatch(locationWatchId)
+    locationWatchId = null
+  }
+  if (motionEnabled) {
+    window.removeEventListener('devicemotion', handleDeviceMotion)
+    motionEnabled = false
+  }
+  stopHazardDetection()
+  gpsSpeed.innerHTML = '-- <small>km/h</small>'
+  motionReading.innerHTML = '-- <small>m/s²</small>'
+  setSensorStatus('Phone sensors are off. No location or sensor readings are being used.')
+}
+
+function handleDeviceMotion(event: DeviceMotionEvent): void {
+  const acceleration = event.acceleration
+  if (!acceleration || acceleration.x === null || acceleration.y === null || acceleration.z === null) {
+    motionReading.innerHTML = '-- <small>m/s²</small>'
+    return
+  }
+  const magnitude = Math.hypot(acceleration.x, acceleration.y, acceleration.z)
+  motionReading.innerHTML = `${magnitude.toFixed(1)} <small>m/s²</small>`
+
+  if (hazardDetectionEnabled && magnitude >= 14) {
+    const now = Date.now()
+    if (now - lastHazardAnnouncement >= 8000) {
+      const label = frameTextureChange > 18
+        ? 'Possible road surface change ahead'
+        : 'Possible pothole or speed breaker'
+      announceHazard(label)
+    }
+  }
+}
+
+function startLocation(): boolean {
+  if (!navigator.geolocation) {
+    setSensorStatus('GPS is not available in this browser. Motion sensor permission can still be enabled.')
+    return false
+  }
+
+  locationWatchId = navigator.geolocation.watchPosition(
+    (position) => {
+      const speed = position.coords.speed
+      gpsSpeed.innerHTML =
+        speed === null ? '-- <small>km/h</small>' : `${Math.round(speed * 3.6)} <small>km/h</small>`
+      setSensorStatus(`GPS active · accuracy ±${Math.round(position.coords.accuracy)} m. Location is not stored.`)
+    },
+    (error) => {
+      locationWatchId = null
+      const message =
+        error.code === error.PERMISSION_DENIED
+          ? 'Location permission was denied. Motion sensing may still be available.'
+          : error.code === error.POSITION_UNAVAILABLE
+            ? 'GPS position is unavailable right now. Motion sensing may still be available.'
+            : 'GPS request timed out. Motion sensing may still be available.'
+      setSensorStatus(message)
+    },
+    { enableHighAccuracy: true, maximumAge: 1000, timeout: 15000 },
+  )
+  return true
+}
+
+async function startSensors(): Promise<void> {
+  let motionStarted = false
+  const motionDevice = window.DeviceMotionEvent as
+    | (typeof DeviceMotionEvent & { requestPermission?: () => Promise<string> })
+    | undefined
+
+  if (!motionDevice) {
+    setSensorStatus('Motion sensing is not supported here. Checking GPS availability.')
+  } else {
+    try {
+      const permission = motionDevice.requestPermission ? await motionDevice.requestPermission() : 'granted'
+      if (permission === 'granted') {
+        window.addEventListener('devicemotion', handleDeviceMotion)
+        motionEnabled = true
+        motionStarted = true
+      }
+    } catch {
+      setSensorStatus('Motion permission was not granted. Checking GPS availability.')
+    }
+  }
+
+  const locationStarted = startLocation()
+  if (motionStarted && locationStarted) {
+    setSensorStatus('GPS and motion active. Readings are approximate, not hazard detections.')
+  } else if (motionStarted) {
+    setSensorStatus('Motion active. Readings are approximate, not hazard detections.')
+  } else if (locationStarted && locationWatchId !== null) {
+    setSensorStatus('GPS requested. Waiting for a position fix.')
+  } else if (!motionStarted && !locationStarted) {
+    setSensorStatus('No supported phone sensors are available.')
+  }
+  setSensorStatus(sensorMessage.textContent ?? '')
+}
+
+sensorToggle.addEventListener('click', () => {
+  if (locationWatchId !== null || motionEnabled) {
+    stopSensors()
+  } else {
+    void startSensors()
+  }
+})
+
+function announceHazard(label: string): void {
+  lastHazardAnnouncement = Date.now()
+  hazardAlert.classList.add('is-active')
+  hazardAlertText.textContent = label.toUpperCase()
+
+  if ('speechSynthesis' in window) {
+    window.speechSynthesis.cancel()
+    const announcement = new SpeechSynthesisUtterance(label)
+    announcement.rate = 0.95
+    window.speechSynthesis.speak(announcement)
+  }
+}
+
+function measureFrameTexture(): void {
+  if (!hazardDetectionEnabled || !detectionContext || cameraFeed.readyState < 2) {
+    detectionFrameId = window.requestAnimationFrame(measureFrameTexture)
+    return
+  }
+
+  const width = 64
+  const height = 36
+  detectionCanvas.width = width
+  detectionCanvas.height = height
+  detectionContext.drawImage(cameraFeed, 0, 0, width, height)
+
+  const pixels = detectionContext.getImageData(0, 0, width, height).data
+  let luminanceSum = 0
+  let luminanceSquaredSum = 0
+  let count = 0
+
+  for (let y = Math.floor(height * 0.35); y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const index = (y * width + x) * 4
+      const luminance =
+        pixels[index] * 0.299 + pixels[index + 1] * 0.587 + pixels[index + 2] * 0.114
+      luminanceSum += luminance
+      luminanceSquaredSum += luminance * luminance
+      count += 1
+    }
+  }
+
+  const mean = luminanceSum / count
+  frameTextureChange = Math.sqrt(Math.max(0, luminanceSquaredSum / count - mean * mean))
+  detectionFrameId = window.requestAnimationFrame(measureFrameTexture)
+}
+
+async function startHazardDetection(): Promise<void> {
+  detectionToggle.disabled = true
+
+  if (!cameraStream) {
+    await startCamera()
+  }
+
+  if (!cameraStream) {
+    cameraMessage.textContent = 'Camera permission is required to start hazard assist.'
+    detectionToggle.disabled = false
+    return
+  }
+
+  if (!motionEnabled && locationWatchId === null) {
+    await startSensors()
+  }
+
+  if (!motionEnabled && locationWatchId === null) {
+    sensorMessage.textContent = 'No usable sensor permission was granted. Live symbols can still be tested.'
+  }
+
+  hazardDetectionEnabled = true
+  detectionToggle.textContent = 'Stop hazard assist'
+  detectionToggle.disabled = false
+  detectionStatus.textContent = 'Experimental: motion spikes plus frame texture. Always verify visually.'
+  hazardAlert.classList.remove('is-active')
+  hazardAlertText.textContent = 'HAZARD ASSIST ACTIVE'
+  hazardAlert.classList.add('is-monitoring')
+  if (detectionFrameId === null) {
+    detectionFrameId = window.requestAnimationFrame(measureFrameTexture)
+  }
+}
+
+function stopHazardDetection(): void {
+  hazardDetectionEnabled = false
+  detectionToggle.textContent = 'Start hazard assist'
+  detectionStatus.textContent = 'Uses motion and frame texture; not a trained pothole model.'
+  hazardAlert.classList.remove('is-active', 'is-monitoring')
+  hazardAlertText.textContent = 'HAZARD DETECTION OFF'
+  if (detectionFrameId !== null) {
+    window.cancelAnimationFrame(detectionFrameId)
+    detectionFrameId = null
+  }
+}
+
+detectionToggle.addEventListener('click', () => {
+  if (hazardDetectionEnabled) {
+    stopHazardDetection()
+  } else {
+    void startHazardDetection()
+  }
+})
+
+document.querySelectorAll<HTMLButtonElement>('[data-hazard]').forEach((button) => {
+  button.addEventListener('click', () => {
+    const label = button.dataset.hazard
+    if (!label) return
+
+    announceHazard(label)
+    document.querySelectorAll<HTMLButtonElement>('[data-hazard]').forEach((control) => {
+      control.classList.remove('is-testing')
+    })
+    button.classList.add('is-testing')
+    window.setTimeout(() => button.classList.remove('is-testing'), 1800)
+  })
+})
+
+document.querySelector<HTMLButtonElement>('#voice-test')?.addEventListener('click', () => {
+  if (!('speechSynthesis' in window)) {
+    voiceStatus.textContent = 'Speech output is not supported in this browser.'
+    return
+  }
+  window.speechSynthesis.cancel()
+  const announcement = new SpeechSynthesisUtterance('Roadwise voice test. Please keep your attention on the road.')
+  announcement.rate = 0.95
+  announcement.onend = () => {
+    voiceStatus.textContent = 'Voice test complete. Automatic alerts are not connected.'
+  }
+  announcement.onerror = () => {
+    voiceStatus.textContent = 'Voice playback failed. Check your device audio settings.'
+  }
+  voiceStatus.textContent = 'Playing a test announcement…'
+  window.speechSynthesis.speak(announcement)
+})
+
+window.addEventListener('pagehide', () => {
+  stopCamera('Camera stopped when leaving the page.')
+  stopSensors()
+})
