@@ -1,5 +1,6 @@
 import './style.css'
 import { findCrosswalkStripePattern } from './crosswalk'
+import { applyEdgeAssistFilter } from './edge-filter'
 
 const app = document.querySelector<HTMLDivElement>('#app')
 
@@ -45,6 +46,7 @@ app.innerHTML = `
           <div class="camera-frame">
             <video id="camera-feed" autoplay muted playsinline aria-label="Live phone camera preview"></video>
             <canvas id="detection-canvas" aria-hidden="true"></canvas>
+            <canvas id="vision-overlay" aria-hidden="true"></canvas>
             <div id="crosswalk-box" aria-hidden="true"></div>
             <div id="camera-placeholder" class="camera-placeholder">
               <div class="camera-icon" aria-hidden="true">
@@ -72,15 +74,17 @@ app.innerHTML = `
               <svg class="button-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M7.5 5.5 14 10l-6.5 4.5v-9Z" fill="currentColor"/></svg>
               Start camera
             </button>
-            <div class="view-controls" role="group" aria-label="Camera preview appearance">
-              <button class="view-button is-selected" type="button" data-view-mode="natural" aria-pressed="true">Natural</button>
-              <button class="view-button" type="button" data-view-mode="contrast" aria-pressed="false">Contrast</button>
-              <button class="view-button" type="button" data-view-mode="night" aria-pressed="false">Night</button>
+            <div class="view-controls" role="group" aria-label="Vision assist modes">
+              <button class="view-button is-selected" type="button" data-view-mode="natural" aria-pressed="true">Natural view</button>
+              <button class="view-button" type="button" data-view-mode="fog" aria-pressed="false">Fog Vision Assist</button>
+              <button class="view-button" type="button" data-view-mode="lane" aria-pressed="false">Lane Vision Assist</button>
+              <button class="view-button" type="button" data-view-mode="night" aria-pressed="false">Night Vision Assist</button>
             </div>
             <button id="detection-toggle" class="button button-secondary" type="button">Start crossing scan</button>
           </div>
           <p id="camera-message" class="inline-message" role="status">Camera is off. Start it when the phone is safely mounted.</p>
-          <p class="fine-print">Contrast and night modes only change the preview; they do not restore visibility through fog or darkness.</p>
+          <p id="view-mode-note" class="fine-print">Natural camera preview. No visual enhancement is applied.</p>
+          <p id="lane-status" class="inline-message" role="status" hidden></p>
           <div class="hazard-test-panel" aria-label="Hazard detection test symbols">
             <div class="hazard-test-heading">
               <span>LIVE SYMBOL TEST</span>
@@ -114,8 +118,8 @@ app.innerHTML = `
               <svg viewBox="0 0 24 24" fill="none"><path d="M12 3 21 19H3L12 3Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M12 9v4m0 3h.01" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
             </div>
             <div>
-              <strong>Experimental road-marking scan</strong>
-              <p id="detection-status">Looks for repeated bright stripes; it is not a trained vision model.</p>
+              <strong>Experimental camera assists</strong>
+              <p id="detection-status">Fog and night modes are visual adjustments. Lane Vision Assist highlights image edges; it does not identify lane boundaries.</p>
             </div>
           </div>
 
@@ -188,11 +192,13 @@ function requireElement<T extends Element>(selector: string): T {
 }
 
 const cameraFeed = requireElement<HTMLVideoElement>('#camera-feed')
+const cameraFrame = requireElement<HTMLDivElement>('.camera-frame')
 const cameraToggle = requireElement<HTMLButtonElement>('#camera-toggle')
 const cameraState = requireElement<HTMLSpanElement>('#camera-state')
 const cameraMessage = requireElement<HTMLParagraphElement>('#camera-message')
 const cameraPlaceholder = requireElement<HTMLDivElement>('#camera-placeholder')
 const viewModeLabel = requireElement<HTMLSpanElement>('#view-mode-label')
+const viewModeNote = requireElement<HTMLParagraphElement>('#view-mode-note')
 const sensorToggle = requireElement<HTMLButtonElement>('#sensor-toggle')
 const sensorMessage = requireElement<HTMLParagraphElement>('#sensor-message')
 const gpsSpeed = requireElement<HTMLElement>('#gps-speed')
@@ -204,6 +210,9 @@ const hazardAlert = requireElement<HTMLDivElement>('#hazard-alert')
 const hazardAlertText = requireElement<HTMLElement>('#hazard-alert-text')
 const detectionCanvas = requireElement<HTMLCanvasElement>('#detection-canvas')
 const detectionContext = detectionCanvas.getContext('2d', { willReadFrequently: true })
+const visionOverlay = requireElement<HTMLCanvasElement>('#vision-overlay')
+const visionContext = visionOverlay.getContext('2d')
+const laneStatus = requireElement<HTMLParagraphElement>('#lane-status')
 
 let cameraStream: MediaStream | null = null
 let locationWatchId: number | null = null
@@ -212,6 +221,7 @@ let hazardDetectionEnabled = false
 let detectionFrameId: number | null = null
 let lastFrameAnalysis = 0
 let crosswalkPatternHits = 0
+let selectedViewMode = 'natural'
 
 function setCameraStatus(active: boolean, message: string): void {
   cameraState.classList.toggle('is-active', active)
@@ -246,8 +256,13 @@ async function startCamera(): Promise<void> {
     await cameraFeed.play()
     setCameraStatus(
       true,
-      'Live preview is on. Crossing scan checks for possible stripe patterns only when enabled.',
+      'Live preview is on. Select a Vision Assist mode to try its experimental camera overlay.',
     )
+    if (selectedViewMode === 'lane' && (!visionContext || !detectionContext)) {
+      laneStatus.textContent = 'Image filtering is unavailable in this browser.'
+    }
+    updateCameraPreviewMode()
+    updateVisionLoop()
     stream.getVideoTracks().forEach((track) => {
       track.addEventListener('ended', () => {
         if (cameraStream === stream) stopCamera('Camera access ended.')
@@ -277,6 +292,11 @@ function stopCamera(message = 'Camera is off. Start it when the phone is safely 
   cameraStream = null
   cameraFeed.srcObject = null
   stopHazardDetection()
+  updateVisionLoop()
+  if (selectedViewMode === 'lane') {
+    laneStatus.textContent = 'Camera stopped. Start it again to use the edge-highlight filter.'
+  }
+  updateCameraPreviewMode()
   setCameraStatus(false, message)
 }
 
@@ -290,8 +310,23 @@ cameraToggle.addEventListener('click', () => {
 
 const viewModeNames: Record<string, string> = {
   natural: 'NATURAL VIEW',
-  contrast: 'CONTRAST PREVIEW',
-  night: 'NIGHT PREVIEW',
+  fog: 'FOG VISION ASSIST',
+  lane: 'LANE VISION ASSIST',
+  night: 'NIGHT VISION ASSIST',
+}
+
+const viewModeNotes: Record<string, string> = {
+  natural: 'Natural camera preview. No visual enhancement is applied.',
+  fog: 'Fog Vision Assist adjusts contrast and brightness only; it cannot reveal obscured detail.',
+  lane: 'Lane Vision Assist highlights image edges for visual contrast. It does not detect lanes or provide steering guidance.',
+  night: 'Night Vision Assist boosts brightness and contrast; it is not true night vision.',
+}
+
+function updateCameraPreviewMode(): void {
+  cameraFeed.classList.toggle('view-fog-assist', selectedViewMode === 'fog')
+  cameraFeed.classList.toggle('view-lane-assist', selectedViewMode === 'lane')
+  cameraFeed.classList.toggle('view-night-assist', selectedViewMode === 'night')
+  cameraFrame.classList.toggle('is-lane-mode', selectedViewMode === 'lane' && cameraStream !== null)
 }
 
 document.querySelectorAll<HTMLButtonElement>('[data-view-mode]').forEach((button) => {
@@ -299,9 +334,7 @@ document.querySelectorAll<HTMLButtonElement>('[data-view-mode]').forEach((button
     const mode = button.dataset.viewMode
     if (!mode || !viewModeNames[mode]) return
 
-    cameraFeed.classList.remove('view-contrast', 'view-night')
-    if (mode === 'contrast') cameraFeed.classList.add('view-contrast')
-    if (mode === 'night') cameraFeed.classList.add('view-night')
+    selectedViewMode = mode
 
     document.querySelectorAll<HTMLButtonElement>('[data-view-mode]').forEach((control) => {
       const selected = control === button
@@ -309,6 +342,20 @@ document.querySelectorAll<HTMLButtonElement>('[data-view-mode]').forEach((button
       control.setAttribute('aria-pressed', String(selected))
     })
     viewModeLabel.textContent = viewModeNames[mode]
+    viewModeNote.textContent = viewModeNotes[mode]
+    laneStatus.hidden = mode !== 'lane'
+    if (mode === 'lane') {
+      laneStatus.textContent =
+        !visionContext || !detectionContext
+          ? 'Image filtering is unavailable in this browser.'
+          : cameraStream
+            ? 'Edge-highlight filter active. It highlights scene edges, not lane boundaries.'
+            : 'Start the camera to use the edge-highlight filter.'
+    } else {
+      clearVisionOverlay()
+    }
+    updateCameraPreviewMode()
+    updateVisionLoop()
   })
 })
 
@@ -451,16 +498,50 @@ function setCrosswalkCandidate(pattern: ReturnType<typeof findCrosswalkStripePat
   }
 }
 
-function scanCameraFrame(timestamp: number): void {
-  if (!hazardDetectionEnabled) {
+function clearVisionOverlay(): void {
+  visionContext?.clearRect(0, 0, visionOverlay.width, visionOverlay.height)
+}
+
+function drawLaneAssistFilter(pixels: Uint8ClampedArray, width: number, height: number): void {
+  if (!visionContext) return
+
+  if (visionOverlay.width !== width || visionOverlay.height !== height) {
+    visionOverlay.width = width
+    visionOverlay.height = height
+  }
+  const output = visionContext.createImageData(width, height)
+  output.data.set(applyEdgeAssistFilter(pixels, width, height))
+  visionContext.putImageData(output, 0, 0)
+}
+
+function updateVisionLoop(): void {
+  const shouldRun =
+    cameraStream !== null &&
+    detectionContext !== null &&
+    (hazardDetectionEnabled ||
+      (selectedViewMode === 'lane' && visionContext !== null))
+
+  if (shouldRun && detectionFrameId === null) {
+    lastFrameAnalysis = 0
+    detectionFrameId = window.requestAnimationFrame(scanCameraFrame)
+  } else if (!shouldRun && detectionFrameId !== null) {
+    window.cancelAnimationFrame(detectionFrameId)
     detectionFrameId = null
+    clearVisionOverlay()
+  }
+}
+
+function scanCameraFrame(timestamp: number): void {
+  if (!cameraStream || (!hazardDetectionEnabled && selectedViewMode !== 'lane')) {
+    detectionFrameId = null
+    clearVisionOverlay()
     return
   }
 
   if (
     detectionContext &&
     cameraFeed.readyState >= 2 &&
-    timestamp - lastFrameAnalysis >= 250
+    timestamp - lastFrameAnalysis >= (selectedViewMode === 'lane' ? 100 : 250)
   ) {
     const width = 160
     const height = 90
@@ -468,8 +549,15 @@ function scanCameraFrame(timestamp: number): void {
     detectionCanvas.height = height
     detectionContext.drawImage(cameraFeed, 0, 0, width, height)
     const pixels = detectionContext.getImageData(0, 0, width, height).data
-    const pattern = findCrosswalkStripePattern(pixels, width, height)
-    setCrosswalkCandidate(pattern)
+    if (hazardDetectionEnabled) {
+      const pattern = findCrosswalkStripePattern(pixels, width, height)
+      setCrosswalkCandidate(pattern)
+    }
+    if (selectedViewMode === 'lane') {
+      drawLaneAssistFilter(pixels, width, height)
+    } else {
+      clearVisionOverlay()
+    }
     lastFrameAnalysis = timestamp
   }
 
@@ -506,24 +594,19 @@ async function startHazardDetection(): Promise<void> {
   hazardAlert.classList.remove('is-candidate')
   hazardAlertText.textContent = 'SCANNING FOR ROAD STRIPE PATTERNS'
   hazardAlert.classList.add('is-monitoring')
-  if (detectionFrameId === null) {
-    detectionFrameId = window.requestAnimationFrame(scanCameraFrame)
-  }
+  updateVisionLoop()
 }
 
 function stopHazardDetection(): void {
   hazardDetectionEnabled = false
   detectionToggle.textContent = 'Start crossing scan'
   detectionStatus.textContent =
-    'Looks for repeated bright stripes; it is not a trained vision model.'
+    'Fog and night modes are visual adjustments. Lane Vision Assist highlights image edges; it does not identify lane boundaries.'
   hazardAlert.classList.remove('is-active', 'is-monitoring', 'is-candidate')
   hazardAlertText.textContent = 'HAZARD DETECTION OFF'
   requireElement<HTMLDivElement>('#crosswalk-box').classList.remove('is-visible')
   crosswalkPatternHits = 0
-  if (detectionFrameId !== null) {
-    window.cancelAnimationFrame(detectionFrameId)
-    detectionFrameId = null
-  }
+  updateVisionLoop()
 }
 
 detectionToggle.addEventListener('click', () => {
