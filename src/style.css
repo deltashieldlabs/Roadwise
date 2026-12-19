@@ -263,6 +263,28 @@ h2 {
     #151c17;
 }
 
+.camera-frame:fullscreen,
+.camera-frame.is-fullscreen {
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0;
+  aspect-ratio: auto;
+  border: 0;
+  border-radius: 0;
+  background: #080a08;
+}
+
+.camera-frame.is-fullscreen {
+  position: fixed;
+  z-index: 1000;
+  inset: 0;
+}
+
+body.camera-fullscreen-active {
+  overflow: hidden;
+}
+
 .camera-frame::before,
 .camera-frame::after {
   position: absolute;
@@ -453,8 +475,41 @@ h2 {
   right: 15px;
   left: 15px;
   display: flex;
+  align-items: flex-start;
+  gap: 8px;
   justify-content: space-between;
   pointer-events: none;
+}
+
+.fullscreen-button {
+  display: grid;
+  width: 31px;
+  height: 29px;
+  flex: none;
+  place-items: center;
+  margin-left: auto;
+  padding: 5px;
+  border: 1px solid rgba(200, 216, 199, 0.2);
+  border-radius: 3px;
+  background: rgba(13, 18, 14, 0.78);
+  color: #e6eee4;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.fullscreen-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.fullscreen-button:not(:disabled):hover {
+  border-color: rgba(200, 241, 105, 0.65);
+  color: var(--lime);
+}
+
+.fullscreen-button svg {
+  width: 17px;
+  height: 17px;
 }
 
 .preview-label,

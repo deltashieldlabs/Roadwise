@@ -15,10 +15,9 @@ export function applyEdgeAssistFilter(
           pixels[sourceIndex + 2] * 0.114,
       )
       luminance[y * width + x] = value
-      const base = Math.max(0, Math.min(255, (value - 70) * 0.82 + 70))
-      output[sourceIndex] = base
-      output[sourceIndex + 1] = base
-      output[sourceIndex + 2] = base
+      output[sourceIndex] = pixels[sourceIndex]
+      output[sourceIndex + 1] = pixels[sourceIndex + 1]
+      output[sourceIndex + 2] = pixels[sourceIndex + 2]
       output[sourceIndex + 3] = 255
     }
   }
@@ -36,11 +35,13 @@ export function applyEdgeAssistFilter(
       const horizontal = -topLeft + topRight - 2 * left + 2 * right - bottomLeft + bottomRight
       const vertical = -topLeft - 2 * top - topRight + bottomLeft + 2 * bottom + bottomRight
 
-      if (Math.sqrt(horizontal * horizontal + vertical * vertical) > 170) {
+      const magnitude = Math.sqrt(horizontal * horizontal + vertical * vertical)
+      if (magnitude > 220) {
         const index = (y * width + x) * 4
-        output[index] = 255
-        output[index + 1] = 205
-        output[index + 2] = 20
+        const blend = Math.min(0.55, 0.22 + (magnitude - 220) / 1400)
+        output[index] = output[index] * (1 - blend) + 255 * blend
+        output[index + 1] = output[index + 1] * (1 - blend) + 205 * blend
+        output[index + 2] = output[index + 2] * (1 - blend) + 20 * blend
       }
     }
   }

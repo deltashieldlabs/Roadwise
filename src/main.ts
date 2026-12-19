@@ -62,6 +62,9 @@ app.innerHTML = `
             <div class="camera-overlay">
               <span class="preview-label"><span class="record-dot"></span> PREVIEW ONLY</span>
               <span id="view-mode-label" class="view-label">NATURAL VIEW</span>
+              <button id="fullscreen-toggle" class="fullscreen-button" type="button" aria-label="Enter fullscreen camera preview" title="Enter fullscreen camera preview" aria-pressed="false" disabled>
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
             </div>
             <div id="hazard-alert" class="hazard-alert" role="status" aria-live="polite">
               <span class="hazard-alert-dot"></span>
@@ -193,6 +196,7 @@ function requireElement<T extends Element>(selector: string): T {
 
 const cameraFeed = requireElement<HTMLVideoElement>('#camera-feed')
 const cameraFrame = requireElement<HTMLDivElement>('.camera-frame')
+const fullscreenToggle = requireElement<HTMLButtonElement>('#fullscreen-toggle')
 const cameraToggle = requireElement<HTMLButtonElement>('#camera-toggle')
 const cameraState = requireElement<HTMLSpanElement>('#camera-state')
 const cameraMessage = requireElement<HTMLParagraphElement>('#camera-message')
@@ -225,6 +229,7 @@ let selectedViewMode = 'natural'
 
 function setCameraStatus(active: boolean, message: string): void {
   cameraState.classList.toggle('is-active', active)
+  fullscreenToggle.disabled = !active
   cameraState.innerHTML = `<span class="state-light"></span> ${active ? 'CAMERA ON' : 'CAMERA OFF'}`
   cameraToggle.innerHTML = active
     ? '<svg class="button-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="5.5" y="5.5" width="9" height="9" rx="1" fill="currentColor"/></svg> Stop camera'
@@ -305,6 +310,65 @@ cameraToggle.addEventListener('click', () => {
     stopCamera()
   } else {
     void startCamera()
+  }
+})
+
+function updateFullscreenToggle(): void {
+  const isFullscreen =
+    document.fullscreenElement === cameraFrame || cameraFrame.classList.contains('is-fullscreen')
+  const label = `${isFullscreen ? 'Exit' : 'Enter'} fullscreen camera preview`
+  fullscreenToggle.setAttribute('aria-label', label)
+  fullscreenToggle.title = label
+  fullscreenToggle.setAttribute('aria-pressed', String(isFullscreen))
+  fullscreenToggle.innerHTML = isFullscreen
+    ? '<svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 8h4V4m8 0v4h4M8 20v-4H4m16 0h-4v4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+    : '<svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+}
+
+async function toggleCameraFullscreen(): Promise<void> {
+  const isFullscreen =
+    document.fullscreenElement === cameraFrame || cameraFrame.classList.contains('is-fullscreen')
+
+  if (isFullscreen) {
+    if (document.fullscreenElement === cameraFrame) {
+      await document.exitFullscreen()
+    } else {
+      cameraFrame.classList.remove('is-fullscreen')
+      document.body.classList.remove('camera-fullscreen-active')
+    }
+    return
+  }
+
+  if (document.fullscreenEnabled && cameraFrame.requestFullscreen) {
+    try {
+      await cameraFrame.requestFullscreen()
+      return
+    } catch {
+      cameraMessage.textContent = 'Browser fullscreen was unavailable; using expanded preview instead.'
+    }
+  }
+
+  cameraFrame.classList.add('is-fullscreen')
+  document.body.classList.add('camera-fullscreen-active')
+  updateFullscreenToggle()
+}
+
+fullscreenToggle.addEventListener('click', () => {
+  void toggleCameraFullscreen().catch(() => {
+    cameraMessage.textContent = 'Could not change fullscreen mode. Use the fullscreen button to try again.'
+  })
+})
+
+document.addEventListener('fullscreenchange', updateFullscreenToggle)
+document.addEventListener('keydown', (event) => {
+  if (
+    event.key === 'Escape' &&
+    cameraFrame.classList.contains('is-fullscreen') &&
+    document.fullscreenElement !== cameraFrame
+  ) {
+    cameraFrame.classList.remove('is-fullscreen')
+    document.body.classList.remove('camera-fullscreen-active')
+    updateFullscreenToggle()
   }
 })
 
@@ -514,6 +578,37 @@ function drawLaneAssistFilter(pixels: Uint8ClampedArray, width: number, height: 
   visionContext.putImageData(output, 0, 0)
 }
 
+function drawCameraFrame(context: CanvasRenderingContext2D, width: number, height: number): void {
+  const sourceWidth = cameraFeed.videoWidth
+  const sourceHeight = cameraFeed.videoHeight
+  const targetAspect = width / height
+  const sourceAspect = sourceWidth / sourceHeight
+  let sourceX = 0
+  let sourceY = 0
+  let cropWidth = sourceWidth
+  let cropHeight = sourceHeight
+
+  if (sourceAspect > targetAspect) {
+    cropWidth = sourceHeight * targetAspect
+    sourceX = (sourceWidth - cropWidth) / 2
+  } else if (sourceAspect < targetAspect) {
+    cropHeight = sourceWidth / targetAspect
+    sourceY = (sourceHeight - cropHeight) / 2
+  }
+
+  context.drawImage(
+    cameraFeed,
+    sourceX,
+    sourceY,
+    cropWidth,
+    cropHeight,
+    0,
+    0,
+    width,
+    height,
+  )
+}
+
 function updateVisionLoop(): void {
   const shouldRun =
     cameraStream !== null &&
@@ -541,13 +636,16 @@ function scanCameraFrame(timestamp: number): void {
   if (
     detectionContext &&
     cameraFeed.readyState >= 2 &&
-    timestamp - lastFrameAnalysis >= (selectedViewMode === 'lane' ? 100 : 250)
+    timestamp - lastFrameAnalysis >= (selectedViewMode === 'lane' ? 120 : 250)
   ) {
-    const width = 160
-    const height = 90
+    const width = selectedViewMode === 'lane' ? 320 : 160
+    const height = Math.max(
+      1,
+      Math.round((width * cameraFrame.clientHeight) / cameraFrame.clientWidth),
+    )
     detectionCanvas.width = width
     detectionCanvas.height = height
-    detectionContext.drawImage(cameraFeed, 0, 0, width, height)
+    drawCameraFrame(detectionContext, width, height)
     const pixels = detectionContext.getImageData(0, 0, width, height).data
     if (hazardDetectionEnabled) {
       const pattern = findCrosswalkStripePattern(pixels, width, height)
