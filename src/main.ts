@@ -1,4 +1,5 @@
 import './style.css'
+import { findCrosswalkStripePattern } from './crosswalk'
 
 const app = document.querySelector<HTMLDivElement>('#app')
 
@@ -44,6 +45,7 @@ app.innerHTML = `
           <div class="camera-frame">
             <video id="camera-feed" autoplay muted playsinline aria-label="Live phone camera preview"></video>
             <canvas id="detection-canvas" aria-hidden="true"></canvas>
+            <div id="crosswalk-box" aria-hidden="true"></div>
             <div id="camera-placeholder" class="camera-placeholder">
               <div class="camera-icon" aria-hidden="true">
                 <svg viewBox="0 0 48 48" fill="none">
@@ -75,14 +77,14 @@ app.innerHTML = `
               <button class="view-button" type="button" data-view-mode="contrast" aria-pressed="false">Contrast</button>
               <button class="view-button" type="button" data-view-mode="night" aria-pressed="false">Night</button>
             </div>
-            <button id="detection-toggle" class="button button-secondary" type="button">Start hazard assist</button>
+            <button id="detection-toggle" class="button button-secondary" type="button">Start crossing scan</button>
           </div>
           <p id="camera-message" class="inline-message" role="status">Camera is off. Start it when the phone is safely mounted.</p>
           <p class="fine-print">Contrast and night modes only change the preview; they do not restore visibility through fog or darkness.</p>
           <div class="hazard-test-panel" aria-label="Hazard detection test symbols">
             <div class="hazard-test-heading">
               <span>LIVE SYMBOL TEST</span>
-              <small>Simulates an AI detection</small>
+              <small>Test alert only; not camera detection</small>
             </div>
             <div class="hazard-test-controls">
               <button type="button" class="hazard-test-button" data-hazard="Pothole detected ahead">
@@ -112,8 +114,8 @@ app.innerHTML = `
               <svg viewBox="0 0 24 24" fill="none"><path d="M12 3 21 19H3L12 3Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M12 9v4m0 3h.01" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
             </div>
             <div>
-              <strong>Experimental hazard assist</strong>
-              <p id="detection-status">Uses motion and frame texture; not a trained pothole model.</p>
+              <strong>Experimental road-marking scan</strong>
+              <p id="detection-status">Looks for repeated bright stripes; it is not a trained vision model.</p>
             </div>
           </div>
 
@@ -149,7 +151,7 @@ app.innerHTML = `
             <p class="eyebrow">BUILT FOR THE ROAD YOU KNOW</p>
             <h2>Assistance we’re working toward</h2>
           </div>
-          <span class="section-caption">Automatic detection requires validated on-device models.</span>
+          <span class="section-caption">Other hazard and sign detection needs validated on-device models.</span>
         </div>
         <div class="feature-grid">
           <article class="feature-card">
@@ -172,7 +174,7 @@ app.innerHTML = `
 
       <div class="safety-note">
         <span class="safety-icon" aria-hidden="true">i</span>
-        <p><strong>Drive with care.</strong> This prototype does not detect hazards or replace your attention. Keep your phone mounted, obey road signs, and never interact with the screen while driving.</p>
+        <p><strong>Drive with care.</strong> The experimental stripe scan can miss or falsely flag a crossing and is not a safety system. Keep your phone mounted, obey road signs, and never interact with the screen while driving.</p>
       </div>
     </main>
     <footer><span>ROADWISE <span class="footer-dot">•</span> BUILT FOR MOBILE WEB</span><span>YOUR CAMERA STAYS ON THIS DEVICE</span></footer>
@@ -207,9 +209,9 @@ let cameraStream: MediaStream | null = null
 let locationWatchId: number | null = null
 let motionEnabled = false
 let hazardDetectionEnabled = false
-let lastHazardAnnouncement = 0
 let detectionFrameId: number | null = null
-let frameTextureChange = 0
+let lastFrameAnalysis = 0
+let crosswalkPatternHits = 0
 
 function setCameraStatus(active: boolean, message: string): void {
   cameraState.classList.toggle('is-active', active)
@@ -242,7 +244,10 @@ async function startCamera(): Promise<void> {
     cameraStream = stream
     cameraFeed.srcObject = stream
     await cameraFeed.play()
-    setCameraStatus(true, 'Live preview is on. Automatic hazard and sign detection is not active.')
+    setCameraStatus(
+      true,
+      'Live preview is on. Crossing scan checks for possible stripe patterns only when enabled.',
+    )
     stream.getVideoTracks().forEach((track) => {
       track.addEventListener('ended', () => {
         if (cameraStream === stream) stopCamera('Camera access ended.')
@@ -322,7 +327,6 @@ function stopSensors(): void {
     window.removeEventListener('devicemotion', handleDeviceMotion)
     motionEnabled = false
   }
-  stopHazardDetection()
   gpsSpeed.innerHTML = '-- <small>km/h</small>'
   motionReading.innerHTML = '-- <small>m/s²</small>'
   setSensorStatus('Phone sensors are off. No location or sensor readings are being used.')
@@ -336,16 +340,6 @@ function handleDeviceMotion(event: DeviceMotionEvent): void {
   }
   const magnitude = Math.hypot(acceleration.x, acceleration.y, acceleration.z)
   motionReading.innerHTML = `${magnitude.toFixed(1)} <small>m/s²</small>`
-
-  if (hazardDetectionEnabled && magnitude >= 14) {
-    const now = Date.now()
-    if (now - lastHazardAnnouncement >= 8000) {
-      const label = frameTextureChange > 18
-        ? 'Possible road surface change ahead'
-        : 'Possible pothole or speed breaker'
-      announceHazard(label)
-    }
-  }
 }
 
 function startLocation(): boolean {
@@ -419,7 +413,6 @@ sensorToggle.addEventListener('click', () => {
 })
 
 function announceHazard(label: string): void {
-  lastHazardAnnouncement = Date.now()
   hazardAlert.classList.add('is-active')
   hazardAlertText.textContent = label.toUpperCase()
 
@@ -431,37 +424,56 @@ function announceHazard(label: string): void {
   }
 }
 
-function measureFrameTexture(): void {
-  if (!hazardDetectionEnabled || !detectionContext || cameraFeed.readyState < 2) {
-    detectionFrameId = window.requestAnimationFrame(measureFrameTexture)
+function setCrosswalkCandidate(pattern: ReturnType<typeof findCrosswalkStripePattern>): void {
+  crosswalkPatternHits = pattern
+    ? Math.min(crosswalkPatternHits + 1, 5)
+    : Math.max(crosswalkPatternHits - 1, 0)
+
+  if (pattern && crosswalkPatternHits >= 3) {
+    const width = detectionCanvas.width
+    const height = detectionCanvas.height
+    const box = requireElement<HTMLDivElement>('#crosswalk-box')
+    box.style.left = `${(pattern.left / width) * 100}%`
+    box.style.top = `${(pattern.top / height) * 100}%`
+    box.style.width = `${((pattern.right - pattern.left) / width) * 100}%`
+    box.style.height = `${((pattern.bottom - pattern.top) / height) * 100}%`
+    box.classList.add('is-visible')
+    hazardAlert.classList.remove('is-monitoring')
+    hazardAlert.classList.add('is-candidate')
+    hazardAlertText.textContent = 'POSSIBLE ZEBRA CROSSING · NOT CONFIRMED'
+  } else if (crosswalkPatternHits === 0) {
+    requireElement<HTMLDivElement>('#crosswalk-box').classList.remove('is-visible')
+    hazardAlert.classList.remove('is-candidate')
+    hazardAlert.classList.toggle('is-monitoring', hazardDetectionEnabled)
+    hazardAlertText.textContent = hazardDetectionEnabled
+      ? 'SCANNING FOR ROAD STRIPE PATTERNS'
+      : 'HAZARD DETECTION OFF'
+  }
+}
+
+function scanCameraFrame(timestamp: number): void {
+  if (!hazardDetectionEnabled) {
+    detectionFrameId = null
     return
   }
 
-  const width = 64
-  const height = 36
-  detectionCanvas.width = width
-  detectionCanvas.height = height
-  detectionContext.drawImage(cameraFeed, 0, 0, width, height)
-
-  const pixels = detectionContext.getImageData(0, 0, width, height).data
-  let luminanceSum = 0
-  let luminanceSquaredSum = 0
-  let count = 0
-
-  for (let y = Math.floor(height * 0.35); y < height; y += 1) {
-    for (let x = 0; x < width; x += 1) {
-      const index = (y * width + x) * 4
-      const luminance =
-        pixels[index] * 0.299 + pixels[index + 1] * 0.587 + pixels[index + 2] * 0.114
-      luminanceSum += luminance
-      luminanceSquaredSum += luminance * luminance
-      count += 1
-    }
+  if (
+    detectionContext &&
+    cameraFeed.readyState >= 2 &&
+    timestamp - lastFrameAnalysis >= 250
+  ) {
+    const width = 160
+    const height = 90
+    detectionCanvas.width = width
+    detectionCanvas.height = height
+    detectionContext.drawImage(cameraFeed, 0, 0, width, height)
+    const pixels = detectionContext.getImageData(0, 0, width, height).data
+    const pattern = findCrosswalkStripePattern(pixels, width, height)
+    setCrosswalkCandidate(pattern)
+    lastFrameAnalysis = timestamp
   }
 
-  const mean = luminanceSum / count
-  frameTextureChange = Math.sqrt(Math.max(0, luminanceSquaredSum / count - mean * mean))
-  detectionFrameId = window.requestAnimationFrame(measureFrameTexture)
+  detectionFrameId = window.requestAnimationFrame(scanCameraFrame)
 }
 
 async function startHazardDetection(): Promise<void> {
@@ -472,37 +484,42 @@ async function startHazardDetection(): Promise<void> {
   }
 
   if (!cameraStream) {
-    cameraMessage.textContent = 'Camera permission is required to start hazard assist.'
+    cameraMessage.textContent = 'Camera permission is required to start the crossing scan.'
     detectionToggle.disabled = false
     return
   }
 
-  if (!motionEnabled && locationWatchId === null) {
-    await startSensors()
-  }
-
-  if (!motionEnabled && locationWatchId === null) {
-    sensorMessage.textContent = 'No usable sensor permission was granted. Live symbols can still be tested.'
+  if (!detectionContext) {
+    detectionStatus.textContent = 'Canvas image processing is unavailable in this browser.'
+    detectionToggle.disabled = false
+    return
   }
 
   hazardDetectionEnabled = true
-  detectionToggle.textContent = 'Stop hazard assist'
+  detectionToggle.textContent = 'Stop crossing scan'
   detectionToggle.disabled = false
-  detectionStatus.textContent = 'Experimental: motion spikes plus frame texture. Always verify visually.'
+  detectionStatus.textContent =
+    'Experimental image processing only. Possible-crossing cues are not confirmed detections.'
+  crosswalkPatternHits = 0
+  lastFrameAnalysis = 0
   hazardAlert.classList.remove('is-active')
-  hazardAlertText.textContent = 'HAZARD ASSIST ACTIVE'
+  hazardAlert.classList.remove('is-candidate')
+  hazardAlertText.textContent = 'SCANNING FOR ROAD STRIPE PATTERNS'
   hazardAlert.classList.add('is-monitoring')
   if (detectionFrameId === null) {
-    detectionFrameId = window.requestAnimationFrame(measureFrameTexture)
+    detectionFrameId = window.requestAnimationFrame(scanCameraFrame)
   }
 }
 
 function stopHazardDetection(): void {
   hazardDetectionEnabled = false
-  detectionToggle.textContent = 'Start hazard assist'
-  detectionStatus.textContent = 'Uses motion and frame texture; not a trained pothole model.'
-  hazardAlert.classList.remove('is-active', 'is-monitoring')
+  detectionToggle.textContent = 'Start crossing scan'
+  detectionStatus.textContent =
+    'Looks for repeated bright stripes; it is not a trained vision model.'
+  hazardAlert.classList.remove('is-active', 'is-monitoring', 'is-candidate')
   hazardAlertText.textContent = 'HAZARD DETECTION OFF'
+  requireElement<HTMLDivElement>('#crosswalk-box').classList.remove('is-visible')
+  crosswalkPatternHits = 0
   if (detectionFrameId !== null) {
     window.cancelAnimationFrame(detectionFrameId)
     detectionFrameId = null
