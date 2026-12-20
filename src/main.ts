@@ -179,6 +179,17 @@ app.innerHTML = `
       </div>
     </main>
     <footer><span>ROADWISE <span class="footer-dot">•</span> BUILT FOR MOBILE WEB</span><span>YOUR CAMERA STAYS ON THIS DEVICE</span></footer>
+    <dialog id="safety-dialog" class="safety-dialog" aria-labelledby="safety-dialog-title" aria-describedby="safety-dialog-message">
+      <div class="safety-dialog-content">
+        <p id="safety-dialog-kicker" class="eyebrow">SAFETY FIRST</p>
+        <h2 id="safety-dialog-title">Roadwise is an experimental hobby project</h2>
+        <p id="safety-dialog-message">Camera detections may be inaccurate, delayed, or missed, and mapped data may be incomplete. This is not a certified safety system. Never look at or interact with the screen while driving. Set up your phone while parked and keep it securely mounted.</p>
+        <div class="safety-dialog-actions">
+          <button id="safety-dialog-cancel" class="safety-dialog-cancel" type="button" hidden>Not now</button>
+          <button id="safety-dialog-confirm" class="safety-dialog-confirm" type="button" autofocus>I understand — continue</button>
+        </div>
+      </div>
+    </dialog>
   </div>
 `
 
@@ -214,6 +225,79 @@ const drivingToggle = requireElement<HTMLButtonElement>('#driving-toggle')
 const drivingStatus = requireElement<HTMLParagraphElement>('#driving-status')
 const roadHazardStatus = requireElement<HTMLParagraphElement>('#road-hazard-status')
 const laneStatus = requireElement<HTMLParagraphElement>('#lane-status')
+const safetyDialog = requireElement<HTMLDialogElement>('#safety-dialog')
+const safetyDialogKicker = requireElement<HTMLParagraphElement>('#safety-dialog-kicker')
+const safetyDialogTitle = requireElement<HTMLHeadingElement>('#safety-dialog-title')
+const safetyDialogMessage = requireElement<HTMLParagraphElement>('#safety-dialog-message')
+const safetyDialogCancel = requireElement<HTMLButtonElement>('#safety-dialog-cancel')
+const safetyDialogConfirm = requireElement<HTMLButtonElement>('#safety-dialog-confirm')
+
+type SafetyPrompt = 'entry' | 'camera' | 'driving'
+
+const safetyPromptCopy: Record<SafetyPrompt, { kicker: string; title: string; message: string; confirm: string }> = {
+  entry: {
+    kicker: 'PLEASE READ BEFORE CONTINUING',
+    title: 'Roadwise is an experimental hobby project',
+    message:
+      'Camera detections may be inaccurate, delayed, or missed, and mapped data may be incomplete. This is not a certified safety system. Never look at or interact with the screen while driving. Set up your phone while parked and keep it securely mounted.',
+    confirm: 'I understand — continue',
+  },
+  camera: {
+    kicker: 'CAMERA SAFETY',
+    title: 'Set up the camera while parked',
+    message:
+      'The camera preview and visual filters are experimental and are not safety features. Secure your phone in a fixed mount before moving. Never look at or interact with the screen while driving.',
+    confirm: 'Start camera',
+  },
+  driving: {
+    kicker: 'DRIVING MODE SAFETY',
+    title: 'Do not look at the screen while moving',
+    message:
+      'Driving Mode can produce inaccurate, delayed, or missed alerts, and OpenStreetMap coverage may be incomplete. It is not a safety system. GPS may be sent to OpenStreetMap for mapped hazard lookups. Set up while parked and do not interact with the screen while driving.',
+    confirm: 'Start Driving Mode',
+  },
+}
+
+let activeSafetyPrompt: SafetyPrompt | null = null
+let safetyPromptResolver: ((accepted: boolean) => void) | null = null
+
+function requestSafetyConfirmation(prompt: SafetyPrompt): Promise<boolean> {
+  if (safetyDialog.open) {
+    return Promise.reject(new Error('A safety notice is already open.'))
+  }
+
+  const copy = safetyPromptCopy[prompt]
+  activeSafetyPrompt = prompt
+  safetyDialogKicker.textContent = copy.kicker
+  safetyDialogTitle.textContent = copy.title
+  safetyDialogMessage.textContent = copy.message
+  safetyDialogCancel.hidden = prompt === 'entry'
+  safetyDialogConfirm.textContent = copy.confirm
+  safetyDialog.returnValue = ''
+
+  return new Promise<boolean>((resolve, reject) => {
+    safetyPromptResolver = resolve
+    try {
+      safetyDialog.showModal()
+    } catch (error) {
+      safetyPromptResolver = null
+      activeSafetyPrompt = null
+      reject(error instanceof Error ? error : new Error('Could not display the safety notice.'))
+    }
+  })
+}
+
+safetyDialogConfirm.addEventListener('click', () => safetyDialog.close('continue'))
+safetyDialogCancel.addEventListener('click', () => safetyDialog.close('cancel'))
+safetyDialog.addEventListener('cancel', (event) => {
+  if (activeSafetyPrompt === 'entry') event.preventDefault()
+})
+safetyDialog.addEventListener('close', () => {
+  const resolve = safetyPromptResolver
+  safetyPromptResolver = null
+  activeSafetyPrompt = null
+  resolve?.(safetyDialog.returnValue === 'continue')
+})
 
 type DetectionModel = 'potholes' | 'road-signs'
 type VisionWorkerMessage =
@@ -347,7 +431,12 @@ cameraToggle.addEventListener('click', () => {
   if (cameraStream) {
     stopCamera()
   } else {
-    void startCamera()
+    void requestSafetyConfirmation('camera')
+      .then((accepted) => accepted ? startCamera() : undefined)
+      .catch((error: unknown) => {
+        cameraMessage.textContent =
+          error instanceof Error ? error.message : 'Could not display the camera safety notice.'
+      })
   }
 })
 
@@ -880,6 +969,9 @@ function requestScreenWakeLock(session: number): void {
 }
 
 async function startDrivingMode(): Promise<void> {
+  const accepted = await requestSafetyConfirmation('driving')
+  if (!accepted) return
+
   const session = ++drivingSession
   drivingToggle.disabled = true
   drivingStatus.textContent = 'Starting camera and requesting permissions…'
@@ -982,7 +1074,11 @@ drivingToggle.addEventListener('click', () => {
   if (drivingModeActive) {
     stopDrivingMode()
   } else {
-    void startDrivingMode()
+    void startDrivingMode().catch((error: unknown) => {
+      drivingToggle.disabled = false
+      drivingStatus.textContent =
+        error instanceof Error ? error.message : 'Could not display the Driving Mode safety notice.'
+    })
   }
 })
 
@@ -1138,4 +1234,9 @@ document.querySelector<HTMLButtonElement>('#voice-test')?.addEventListener('clic
 window.addEventListener('pagehide', () => {
   stopCamera('Camera stopped when leaving the page.')
   stopSensors()
+})
+
+void requestSafetyConfirmation('entry').catch((error: unknown) => {
+  drivingStatus.textContent =
+    error instanceof Error ? error.message : 'Could not display the Roadwise safety notice.'
 })

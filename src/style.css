@@ -539,6 +539,81 @@ body.camera-fullscreen-active {
   margin: 0;
 }
 
+.safety-dialog {
+  width: min(520px, calc(100% - 32px));
+  max-height: 90vh;
+  margin: auto;
+  padding: 0;
+  overflow: auto;
+  border: 1px solid rgba(200, 241, 105, 0.32);
+  border-radius: 10px;
+  background:
+    radial-gradient(ellipse at 85% 0, rgba(111, 145, 75, 0.16), transparent 70%),
+    var(--panel);
+  color: var(--text);
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.58);
+}
+
+.safety-dialog::backdrop {
+  background: rgba(5, 8, 6, 0.84);
+  backdrop-filter: blur(7px);
+}
+
+.safety-dialog-content {
+  padding: clamp(22px, 5vw, 32px);
+}
+
+.safety-dialog-content .eyebrow {
+  margin: 0 0 12px;
+  color: var(--lime);
+}
+
+.safety-dialog-content h2 {
+  margin: 0;
+  color: var(--text);
+  font-size: clamp(22px, 5vw, 29px);
+  line-height: 1.2;
+}
+
+.safety-dialog-content > p:not(.eyebrow) {
+  margin: 14px 0 0;
+  color: #c1cbc1;
+  font-size: 14px;
+  line-height: 1.65;
+}
+
+.safety-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 9px;
+  margin-top: 24px;
+}
+
+.safety-dialog-actions button {
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: 5px;
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.safety-dialog-cancel {
+  border: 1px solid #49554a;
+  background: #202821;
+  color: #d7e0d6;
+}
+
+.safety-dialog-confirm {
+  border: 1px solid transparent;
+  background: var(--lime);
+  color: #182017;
+}
+
+.safety-dialog-confirm:hover {
+  background: #d7fa87;
+}
+
 .button {
   display: inline-flex;
   min-height: 39px;
@@ -934,6 +1009,15 @@ footer {
 @media (max-width: 760px) {
   .app-shell {
     width: min(100% - 32px, 560px);
+  }
+
+  .safety-dialog-actions {
+    align-items: stretch;
+    flex-direction: column-reverse;
+  }
+
+  .safety-dialog-actions button {
+    width: 100%;
   }
 
   .topbar {
