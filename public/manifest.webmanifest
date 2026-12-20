@@ -1,0 +1,19 @@
+{
+  "name": "Roadwise Driver Assistance",
+  "short_name": "Roadwise",
+  "description": "Experimental, on-device road hazard assistance.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#101411",
+  "theme_color": "#101411",
+  "icons": [
+    {
+      "src": "./roadwise-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

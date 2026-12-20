@@ -1,6 +1,13 @@
 import './style.css'
-import { findCrosswalkStripePattern } from './crosswalk'
 import { applyEdgeAssistFilter } from './edge-filter'
+import {
+  fetchNearbyRoadHazards,
+  findApproachingHazards,
+  haversineDistanceMeters,
+  type RoadHazard,
+  type RoadPosition,
+} from './road-hazards'
+import type { ModelBox } from './model-postprocess'
 
 const app = document.querySelector<HTMLDivElement>('#app')
 
@@ -47,7 +54,7 @@ app.innerHTML = `
             <video id="camera-feed" autoplay muted playsinline aria-label="Live phone camera preview"></video>
             <canvas id="detection-canvas" aria-hidden="true"></canvas>
             <canvas id="vision-overlay" aria-hidden="true"></canvas>
-            <div id="crosswalk-box" aria-hidden="true"></div>
+            <canvas id="hazard-overlay" aria-hidden="true"></canvas>
             <div id="camera-placeholder" class="camera-placeholder">
               <div class="camera-icon" aria-hidden="true">
                 <svg viewBox="0 0 48 48" fill="none">
@@ -68,10 +75,14 @@ app.innerHTML = `
             </div>
             <div id="hazard-alert" class="hazard-alert" role="status" aria-live="polite">
               <span class="hazard-alert-dot"></span>
-              <span id="hazard-alert-text">HAZARD DETECTION OFF</span>
+              <span id="hazard-alert-text">HAZARD ALERT</span>
             </div>
           </div>
 
+          <div class="driving-mode-controls">
+            <button id="driving-toggle" class="button button-primary" type="button">Start Driving Mode</button>
+            <p id="driving-status" class="inline-message" role="status" aria-live="polite">Starting Driving Mode requests camera and GPS. GPS is sent to OpenStreetMap’s Overpass API, whose service may process or log it; Roadwise does not store it. First use downloads about 31 MiB of models plus the ~14 MiB runtime; sign categories are unvalidated for India.</p>
+          </div>
           <div class="camera-controls">
             <button id="camera-toggle" class="button button-primary" type="button">
               <svg class="button-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M7.5 5.5 14 10l-6.5 4.5v-9Z" fill="currentColor"/></svg>
@@ -83,28 +94,10 @@ app.innerHTML = `
               <button class="view-button" type="button" data-view-mode="lane" aria-pressed="false">Lane Vision Assist</button>
               <button class="view-button" type="button" data-view-mode="night" aria-pressed="false">Night Vision Assist</button>
             </div>
-            <button id="detection-toggle" class="button button-secondary" type="button">Start crossing scan</button>
           </div>
           <p id="camera-message" class="inline-message" role="status">Camera is off. Start it when the phone is safely mounted.</p>
           <p id="view-mode-note" class="fine-print">Natural camera preview. No visual enhancement is applied.</p>
           <p id="lane-status" class="inline-message" role="status" hidden></p>
-          <div class="hazard-test-panel" aria-label="Hazard detection test symbols">
-            <div class="hazard-test-heading">
-              <span>LIVE SYMBOL TEST</span>
-              <small>Test alert only; not camera detection</small>
-            </div>
-            <div class="hazard-test-controls">
-              <button type="button" class="hazard-test-button" data-hazard="Pothole detected ahead">
-                <span aria-hidden="true">⌁</span> Pothole
-              </button>
-              <button type="button" class="hazard-test-button" data-hazard="Speed breaker detected ahead">
-                <span aria-hidden="true">⌃</span> Speed breaker
-              </button>
-              <button type="button" class="hazard-test-button" data-hazard="Stop road sign detected">
-                <span aria-hidden="true">!</span> Road sign
-              </button>
-            </div>
-          </div>
         </div>
 
         <aside class="assist-panel panel">
@@ -121,8 +114,8 @@ app.innerHTML = `
               <svg viewBox="0 0 24 24" fill="none"><path d="M12 3 21 19H3L12 3Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M12 9v4m0 3h.01" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
             </div>
             <div>
-              <strong>Experimental camera assists</strong>
-              <p id="detection-status">Fog and night modes are visual adjustments. Lane Vision Assist highlights image edges; it does not identify lane boundaries.</p>
+              <strong>Experimental camera + map assists</strong>
+              <p>Driving Mode adds on-device pothole and broad road-sign detection plus mapped speed-bump alerts. All results are experimental.</p>
             </div>
           </div>
 
@@ -139,6 +132,7 @@ app.innerHTML = `
 
           <button id="sensor-toggle" class="button button-secondary" type="button">Enable phone sensors</button>
           <p id="sensor-message" class="inline-message" role="status">GPS and motion access are optional and only requested when enabled.</p>
+          <p id="road-hazard-status" class="inline-message" role="status" aria-live="polite">Mapped speed-bump alerts are off.</p>
 
           <div class="voice-row">
             <div>
@@ -156,32 +150,32 @@ app.innerHTML = `
         <div class="section-heading">
           <div>
             <p class="eyebrow">BUILT FOR THE ROAD YOU KNOW</p>
-            <h2>Assistance we’re working toward</h2>
+            <h2>Experimental road assists</h2>
           </div>
-          <span class="section-caption">Other hazard and sign detection needs validated on-device models.</span>
+          <span class="section-caption">Models and map coverage are experimental; road-sign categories need Indian-road validation.</span>
         </div>
         <div class="feature-grid">
           <article class="feature-card">
             <span class="feature-symbol pothole-symbol" aria-hidden="true">⌁</span>
-            <div><h3>Potholes</h3><p>Road-surface hazard alerts</p></div>
-            <span class="feature-state">PLANNED</span>
+            <div><h3>Potholes</h3><p>On-device road-surface model</p></div>
+            <span class="feature-state">EXPERIMENTAL</span>
           </article>
           <article class="feature-card">
             <span class="feature-symbol bump-symbol" aria-hidden="true">⌃</span>
-            <div><h3>Speed breakers</h3><p>Marked and unmarked</p></div>
-            <span class="feature-state">PLANNED</span>
+            <div><h3>Speed breakers</h3><p>OpenStreetMap tagged locations only</p></div>
+            <span class="feature-state">MAP DATA</span>
           </article>
           <article class="feature-card">
             <span class="feature-symbol sign-symbol" aria-hidden="true">!</span>
-            <div><h3>Indian road signs</h3><p>Warnings, limits, and directions</p></div>
-            <span class="feature-state">PLANNED</span>
+            <div><h3>Road signs</h3><p>Broad categories; not validated for India</p></div>
+            <span class="feature-state">EXPERIMENTAL</span>
           </article>
         </div>
       </section>
 
       <div class="safety-note">
         <span class="safety-icon" aria-hidden="true">i</span>
-        <p><strong>Drive with care.</strong> The experimental stripe scan can miss or falsely flag a crossing and is not a safety system. Keep your phone mounted, obey road signs, and never interact with the screen while driving.</p>
+        <p><strong>Drive with care.</strong> Camera detections can be wrong or missed, and OpenStreetMap coverage can be incomplete. These experimental assists are not a safety system. Keep your phone mounted, obey road signs, and never interact with the screen while driving.</p>
       </div>
     </main>
     <footer><span>ROADWISE <span class="footer-dot">•</span> BUILT FOR MOBILE WEB</span><span>YOUR CAMERA STAYS ON THIS DEVICE</span></footer>
@@ -208,24 +202,67 @@ const sensorMessage = requireElement<HTMLParagraphElement>('#sensor-message')
 const gpsSpeed = requireElement<HTMLElement>('#gps-speed')
 const motionReading = requireElement<HTMLElement>('#motion-reading')
 const voiceStatus = requireElement<HTMLSpanElement>('#voice-status')
-const detectionToggle = requireElement<HTMLButtonElement>('#detection-toggle')
-const detectionStatus = requireElement<HTMLElement>('#detection-status')
 const hazardAlert = requireElement<HTMLDivElement>('#hazard-alert')
 const hazardAlertText = requireElement<HTMLElement>('#hazard-alert-text')
 const detectionCanvas = requireElement<HTMLCanvasElement>('#detection-canvas')
 const detectionContext = detectionCanvas.getContext('2d', { willReadFrequently: true })
 const visionOverlay = requireElement<HTMLCanvasElement>('#vision-overlay')
 const visionContext = visionOverlay.getContext('2d')
+const hazardOverlay = requireElement<HTMLCanvasElement>('#hazard-overlay')
+const hazardOverlayContext = hazardOverlay.getContext('2d')
+const drivingToggle = requireElement<HTMLButtonElement>('#driving-toggle')
+const drivingStatus = requireElement<HTMLParagraphElement>('#driving-status')
+const roadHazardStatus = requireElement<HTMLParagraphElement>('#road-hazard-status')
 const laneStatus = requireElement<HTMLParagraphElement>('#lane-status')
+
+type DetectionModel = 'potholes' | 'road-signs'
+type VisionWorkerMessage =
+  | { type: 'status'; message: string }
+  | { type: 'model-error'; model: DetectionModel; message: string }
+  | { type: 'ready'; availableModels: DetectionModel[] }
+  | {
+      type: 'detections'
+      model: DetectionModel
+      detections: ModelBox[]
+      confirmedClassIds: number[]
+      inferenceMilliseconds: number
+    }
+
+interface WakeLockSentinelLike extends EventTarget {
+  release(): Promise<void>
+}
 
 let cameraStream: MediaStream | null = null
 let locationWatchId: number | null = null
 let motionEnabled = false
-let hazardDetectionEnabled = false
+let drivingModeActive = false
+let drivingLocationStarted = false
+let visionWorker: Worker | null = null
+let availableModels: DetectionModel[] = []
+let modelLoadErrors: string[] = []
+let workerBusy = false
+let nextModelIndex = 0
+let initializationResolve: ((models: DetectionModel[]) => void) | null = null
+let initializationReject: ((error: Error) => void) | null = null
+let initializationTimeout: number | null = null
+let wakeLock: WakeLockSentinelLike | null = null
+let drivingSession = 0
+let latestRoadPosition: RoadPosition | null = null
+let lastHazardLookupPosition: RoadPosition | null = null
+let lastHazardLookupAt = 0
+let hazardLookupInFlight = false
+let hazardLookupController: AbortController | null = null
+let roadHazards: RoadHazard[] = []
+let inferenceLastRequestedAt = 0
+let lastSpokenAlertAt = 0
+let latestDetections = new Map<DetectionModel, { boxes: ModelBox[]; timestamp: number }>()
+const roadHazardAlertedAt = new Map<string, number>()
+const classAlertedAt = new Map<string, number>()
 let detectionFrameId: number | null = null
 let lastFrameAnalysis = 0
-let crosswalkPatternHits = 0
+let hazardAlertTimeout: number | null = null
 let selectedViewMode = 'natural'
+const inferenceIntervalMs = 650
 
 function setCameraStatus(active: boolean, message: string): void {
   cameraState.classList.toggle('is-active', active)
@@ -293,10 +330,11 @@ async function startCamera(): Promise<void> {
 }
 
 function stopCamera(message = 'Camera is off. Start it when the phone is safely mounted.'): void {
+  if (drivingModeActive) stopDrivingMode(false)
   cameraStream?.getTracks().forEach((track) => track.stop())
   cameraStream = null
   cameraFeed.srcObject = null
-  stopHazardDetection()
+  clearHazardOverlay()
   updateVisionLoop()
   if (selectedViewMode === 'lane') {
     laneStatus.textContent = 'Camera stopped. Start it again to use the edge-highlight filter.'
@@ -465,9 +503,16 @@ function startLocation(): boolean {
       gpsSpeed.innerHTML =
         speed === null ? '-- <small>km/h</small>' : `${Math.round(speed * 3.6)} <small>km/h</small>`
       setSensorStatus(`GPS active · accuracy ±${Math.round(position.coords.accuracy)} m. Location is not stored.`)
+      onRoadPosition({
+        latitude: position.coords.latitude,
+        longitude: position.coords.longitude,
+        speedMetersPerSecond: speed,
+        headingDegrees: position.coords.heading,
+      })
     },
     (error) => {
       locationWatchId = null
+      drivingLocationStarted = false
       const message =
         error.code === error.PERMISSION_DENIED
           ? 'Location permission was denied. Motion sensing may still be available.'
@@ -475,6 +520,9 @@ function startLocation(): boolean {
             ? 'GPS position is unavailable right now. Motion sensing may still be available.'
             : 'GPS request timed out. Motion sensing may still be available.'
       setSensorStatus(message)
+      if (drivingModeActive) {
+        roadHazardStatus.textContent = `${message} Mapped speed-bump alerts are unavailable.`
+      }
     },
     { enableHighAccuracy: true, maximumAge: 1000, timeout: 15000 },
   )
@@ -523,44 +571,444 @@ sensorToggle.addEventListener('click', () => {
   }
 })
 
-function announceHazard(label: string): void {
+function updateRoadHazardAlerts(position: RoadPosition): void {
+  const now = Date.now()
+  for (const { hazard, distanceMeters } of findApproachingHazards(position, roadHazards, 5, 100)) {
+    const lastAlert = roadHazardAlertedAt.get(hazard.id) ?? 0
+    if (now - lastAlert < 90_000) continue
+    const announced = announceDrivingAlert(
+      `Mapped ${hazard.label.toLowerCase()} in ${Math.round(distanceMeters)} metres`,
+      `map:${hazard.id}`,
+    )
+    if (announced) roadHazardAlertedAt.set(hazard.id, now)
+  }
+}
+
+function onRoadPosition(position: RoadPosition): void {
+  latestRoadPosition = position
+  if (!drivingModeActive) return
+
+  updateRoadHazardAlerts(position)
+  void refreshNearbyRoadHazards(position)
+}
+
+async function refreshNearbyRoadHazards(position: RoadPosition): Promise<void> {
+  if (hazardLookupInFlight || !drivingModeActive) return
+
+  const now = Date.now()
+  const movedMeters = lastHazardLookupPosition
+    ? haversineDistanceMeters(
+        lastHazardLookupPosition.latitude,
+        lastHazardLookupPosition.longitude,
+        position.latitude,
+        position.longitude,
+      )
+    : Number.POSITIVE_INFINITY
+  if (movedMeters < 800 && now - lastHazardLookupAt < 60_000) return
+
+  const controller = new AbortController()
+  const session = drivingSession
+  hazardLookupController = controller
+  hazardLookupInFlight = true
+  lastHazardLookupPosition = position
+  lastHazardLookupAt = now
+  roadHazardStatus.textContent = 'Checking OpenStreetMap for tagged speed bumps nearby…'
+
+  try {
+    roadHazards = await fetchNearbyRoadHazards(position.latitude, position.longitude, controller.signal)
+    if (!drivingModeActive || session !== drivingSession) return
+    roadHazardStatus.textContent =
+      roadHazards.length === 0
+        ? 'No tagged speed bumps found nearby. OpenStreetMap coverage may be incomplete.'
+        : `${roadHazards.length} mapped speed bump${roadHazards.length === 1 ? '' : 's'} loaded nearby. Map coverage may be incomplete.`
+    updateRoadHazardAlerts(position)
+  } catch (error) {
+    if (controller.signal.aborted || !drivingModeActive || session !== drivingSession) return
+    const message = error instanceof Error ? error.message : 'The mapped hazard lookup failed.'
+    roadHazardStatus.textContent = `${message} Visual detection continues; map coverage may be incomplete.`
+  } finally {
+    if (hazardLookupController === controller) {
+      hazardLookupController = null
+      hazardLookupInFlight = false
+    }
+  }
+}
+
+function clearHazardOverlay(): void {
+  if (!hazardOverlayContext) return
+  hazardOverlayContext.setTransform(1, 0, 0, 1, 0, 0)
+  hazardOverlayContext.clearRect(0, 0, hazardOverlay.width, hazardOverlay.height)
+}
+
+function drawHazardOverlay(): void {
+  if (!hazardOverlayContext) return
+
+  const bounds = cameraFrame.getBoundingClientRect()
+  if (!bounds.width || !bounds.height) return
+  const pixelRatio = window.devicePixelRatio || 1
+  const canvasWidth = Math.round(bounds.width * pixelRatio)
+  const canvasHeight = Math.round(bounds.height * pixelRatio)
+  if (hazardOverlay.width !== canvasWidth || hazardOverlay.height !== canvasHeight) {
+    hazardOverlay.width = canvasWidth
+    hazardOverlay.height = canvasHeight
+  }
+
+  const context = hazardOverlayContext
+  context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0)
+  context.clearRect(0, 0, bounds.width, bounds.height)
+  const scaleX = bounds.width / detectionCanvas.width
+  const scaleY = bounds.height / detectionCanvas.height
+  const now = performance.now()
+
+  for (const [model, result] of latestDetections) {
+    if (now - result.timestamp > inferenceIntervalMs * 4) continue
+    const color = model === 'potholes' ? '#ffb36b' : '#c8f169'
+    context.font = '600 11px system-ui, sans-serif'
+    context.lineWidth = 2
+    context.strokeStyle = color
+    context.fillStyle = color
+    for (const box of result.boxes.slice(0, 8)) {
+      const x = box.x1 * scaleX
+      const y = box.y1 * scaleY
+      const width = (box.x2 - box.x1) * scaleX
+      const height = (box.y2 - box.y1) * scaleY
+      const label = `${model === 'road-signs' ? 'POSSIBLE ' : ''}${box.label.toUpperCase()} ${Math.round(box.score * 100)}%`
+      context.strokeRect(x, y, width, height)
+      const textWidth = context.measureText(label).width
+      const labelY = Math.max(12, y - 5)
+      context.fillRect(x, labelY - 12, textWidth + 8, 16)
+      context.fillStyle = '#111710'
+      context.fillText(label, x + 4, labelY)
+      context.fillStyle = color
+    }
+  }
+}
+
+function announceDrivingAlert(message: string, alertKey: string): boolean {
+  const now = Date.now()
+  if (now - lastSpokenAlertAt < 3_000 || now - (classAlertedAt.get(alertKey) ?? 0) < 12_000) return false
+  lastSpokenAlertAt = now
+  classAlertedAt.set(alertKey, now)
   hazardAlert.classList.add('is-active')
-  hazardAlertText.textContent = label.toUpperCase()
+  hazardAlertText.textContent = message.toUpperCase()
+  if (hazardAlertTimeout !== null) window.clearTimeout(hazardAlertTimeout)
+  hazardAlertTimeout = window.setTimeout(() => {
+    hazardAlert.classList.remove('is-active')
+    hazardAlertText.textContent = 'HAZARD ALERT'
+    hazardAlertTimeout = null
+  }, 3_200)
 
-  if ('speechSynthesis' in window) {
-    window.speechSynthesis.cancel()
-    const announcement = new SpeechSynthesisUtterance(label)
-    announcement.rate = 0.95
-    window.speechSynthesis.speak(announcement)
+  if (!('speechSynthesis' in window)) {
+    voiceStatus.textContent = 'Visual alert shown; speech output is not supported in this browser.'
+    return true
+  }
+  window.speechSynthesis.cancel()
+  const announcement = new SpeechSynthesisUtterance(message)
+  announcement.rate = 0.95
+  announcement.onerror = () => {
+    voiceStatus.textContent = 'Automatic voice alert failed. Check your device audio settings.'
+  }
+  window.speechSynthesis.speak(announcement)
+  return true
+}
+
+function handleVisionWorkerMessage(event: MessageEvent<VisionWorkerMessage>): void {
+  const message = event.data
+  if (message.type === 'status') {
+    if (message.message.startsWith('Detection frame skipped:')) workerBusy = false
+    if (drivingModeActive) drivingStatus.textContent = message.message
+    return
+  }
+  if (message.type === 'model-error') {
+    const modelName = message.model === 'potholes' ? 'Pothole' : 'Road-sign'
+    const errorMessage = `${modelName} model could not load: ${message.message}`
+    modelLoadErrors.push(errorMessage)
+    if (drivingModeActive) drivingStatus.textContent = errorMessage
+    return
+  }
+  if (message.type === 'ready') {
+    availableModels = message.availableModels
+    if (initializationTimeout !== null) window.clearTimeout(initializationTimeout)
+    initializationTimeout = null
+    const resolve = initializationResolve
+    const reject = initializationReject
+    initializationResolve = null
+    initializationReject = null
+    if (availableModels.length === 0) {
+      const details = modelLoadErrors.length ? ` ${modelLoadErrors.join(' ')}` : ''
+      const error = new Error(`No on-device detection model could be loaded.${details} Mapped speed-bump alerts can still work with GPS.`)
+      reject?.(error)
+      if (!reject && drivingModeActive) drivingStatus.textContent = error.message
+    } else {
+      resolve?.(availableModels)
+      if (drivingModeActive) {
+        const failures = modelLoadErrors.length ? ` ${modelLoadErrors.join(' ')}` : ''
+        drivingStatus.textContent = `On-device ${availableModels.map((model) => model === 'potholes' ? 'pothole' : 'road-sign').join(' and ')} detection active. Alerts are experimental.${failures}`
+      }
+    }
+    updateVisionLoop()
+    return
+  }
+
+  workerBusy = false
+  latestDetections.set(message.model, { boxes: message.detections, timestamp: performance.now() })
+  drawHazardOverlay()
+  for (const classId of message.confirmedClassIds) {
+    const detection = message.detections.find((box) => box.classId === classId)
+    if (!detection) continue
+    const alertText =
+      message.model === 'road-signs'
+        ? `Possible ${detection.label} road sign ahead. Verify it visually.`
+        : `Possible ${detection.label.toLowerCase()} ahead. Check the road.`
+    announceDrivingAlert(alertText, `${message.model}:${classId}`)
   }
 }
 
-function setCrosswalkCandidate(pattern: ReturnType<typeof findCrosswalkStripePattern>): void {
-  crosswalkPatternHits = pattern
-    ? Math.min(crosswalkPatternHits + 1, 5)
-    : Math.max(crosswalkPatternHits - 1, 0)
+function handleVisionWorkerError(event: ErrorEvent): void {
+  workerBusy = false
+  const error = new Error(event.message || 'The on-device detection worker stopped unexpectedly.')
+  initializationReject?.(error)
+  initializationResolve = null
+  initializationReject = null
+  if (initializationTimeout !== null) window.clearTimeout(initializationTimeout)
+  initializationTimeout = null
+  visionWorker?.terminate()
+  visionWorker = null
+  availableModels = []
+  latestDetections.clear()
+  clearHazardOverlay()
+  updateVisionLoop()
+  if (drivingModeActive) drivingStatus.textContent = error.message
+}
 
-  if (pattern && crosswalkPatternHits >= 3) {
-    const width = detectionCanvas.width
-    const height = detectionCanvas.height
-    const box = requireElement<HTMLDivElement>('#crosswalk-box')
-    box.style.left = `${(pattern.left / width) * 100}%`
-    box.style.top = `${(pattern.top / height) * 100}%`
-    box.style.width = `${((pattern.right - pattern.left) / width) * 100}%`
-    box.style.height = `${((pattern.bottom - pattern.top) / height) * 100}%`
-    box.classList.add('is-visible')
-    hazardAlert.classList.remove('is-monitoring')
-    hazardAlert.classList.add('is-candidate')
-    hazardAlertText.textContent = 'POSSIBLE ZEBRA CROSSING · NOT CONFIRMED'
-  } else if (crosswalkPatternHits === 0) {
-    requireElement<HTMLDivElement>('#crosswalk-box').classList.remove('is-visible')
-    hazardAlert.classList.remove('is-candidate')
-    hazardAlert.classList.toggle('is-monitoring', hazardDetectionEnabled)
-    hazardAlertText.textContent = hazardDetectionEnabled
-      ? 'SCANNING FOR ROAD STRIPE PATTERNS'
-      : 'HAZARD DETECTION OFF'
+function initializeVisionWorker(): Promise<void> {
+  if (!detectionContext) {
+    return Promise.reject(new Error('On-device image processing is unavailable in this browser.'))
+  }
+  if (visionWorker && availableModels.length > 0) return Promise.resolve()
+  if (visionWorker) {
+    return Promise.reject(new Error('The detection worker is already initializing.'))
+  }
+
+  modelLoadErrors = []
+  const worker = new Worker(new URL('./vision-worker.ts', import.meta.url), { type: 'module' })
+  visionWorker = worker
+  worker.addEventListener('message', handleVisionWorkerMessage)
+  worker.addEventListener('error', handleVisionWorkerError)
+
+  return new Promise<void>((resolve, reject) => {
+    initializationResolve = () => resolve()
+    initializationReject = reject
+    initializationTimeout = window.setTimeout(() => {
+      initializationTimeout = null
+      initializationResolve = null
+      initializationReject = null
+      worker.terminate()
+      if (visionWorker === worker) visionWorker = null
+      reject(new Error('Loading the on-device models timed out. Check your connection and try again.'))
+    }, 120_000)
+
+    const appBaseUrl = new URL(import.meta.env.BASE_URL, window.location.origin)
+    try {
+      worker.postMessage({
+        type: 'initialize',
+        modelUrls: {
+          potholes: new URL('models/potholes.onnx', appBaseUrl).href,
+          'road-signs': new URL('models/road-signs.onnx', appBaseUrl).href,
+        },
+      })
+    } catch (error) {
+      if (initializationTimeout !== null) window.clearTimeout(initializationTimeout)
+      initializationTimeout = null
+      initializationResolve = null
+      initializationReject = null
+      worker.terminate()
+      if (visionWorker === worker) visionWorker = null
+      reject(error instanceof Error ? error : new Error('Could not initialize the detection worker.'))
+    }
+  })
+}
+
+function sendVisionFrame(pixels: Uint8ClampedArray, width: number, height: number, timestamp: number): void {
+  if (
+    !drivingModeActive ||
+    !visionWorker ||
+    !availableModels.length ||
+    workerBusy ||
+    timestamp - inferenceLastRequestedAt < inferenceIntervalMs
+  ) {
+    return
+  }
+
+  const model = availableModels[nextModelIndex % availableModels.length]
+  if (!model) return
+  nextModelIndex += 1
+  inferenceLastRequestedAt = timestamp
+  workerBusy = true
+  const transferablePixels = new Uint8ClampedArray(pixels)
+  try {
+    visionWorker.postMessage(
+      { type: 'infer', model, pixels: transferablePixels.buffer, width, height },
+      [transferablePixels.buffer],
+    )
+  } catch (error) {
+    workerBusy = false
+    const message = error instanceof Error ? error.message : 'Could not send an image to the detection worker.'
+    drivingStatus.textContent = message
   }
 }
+
+function requestScreenWakeLock(session: number): void {
+  const wakeLockApi = (navigator as Navigator & {
+    wakeLock?: { request: (type: 'screen') => Promise<WakeLockSentinelLike> }
+  }).wakeLock
+  if (!wakeLockApi) return
+  void wakeLockApi.request('screen').then((sentinel) => {
+    if (!drivingModeActive || session !== drivingSession) {
+      void sentinel.release().catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : 'Could not release the screen wake lock.'
+        drivingStatus.textContent = message
+      })
+      return
+    }
+    wakeLock = sentinel
+  }).catch((error: unknown) => {
+    if (!drivingModeActive || session !== drivingSession) return
+    const message = error instanceof Error ? error.message : 'Screen wake lock could not be enabled.'
+    drivingStatus.textContent = `Screen may sleep during driving mode: ${message}`
+  })
+}
+
+async function startDrivingMode(): Promise<void> {
+  const session = ++drivingSession
+  drivingToggle.disabled = true
+  drivingStatus.textContent = 'Starting camera and requesting permissions…'
+
+  try {
+    if (!cameraStream) await startCamera()
+    if (!cameraStream) {
+      throw new Error(cameraMessage.textContent || 'Camera permission is required for visual hazard detection.')
+    }
+    if (!detectionContext || !hazardOverlayContext) {
+      throw new Error('Canvas image processing is unavailable in this browser.')
+    }
+
+    drivingModeActive = true
+    drivingToggle.textContent = 'Stop Driving Mode'
+    drivingToggle.disabled = false
+    sensorToggle.disabled = true
+    roadHazardStatus.textContent = 'Waiting for a GPS position to check mapped speed bumps.'
+    if (locationWatchId === null) {
+      drivingLocationStarted = startLocation()
+      if (!drivingLocationStarted) {
+        roadHazardStatus.textContent = 'GPS is unavailable. Mapped speed-bump alerts cannot run.'
+      }
+    }
+    if (latestRoadPosition) void refreshNearbyRoadHazards(latestRoadPosition)
+    requestScreenWakeLock(session)
+    updateVisionLoop()
+
+    try {
+      await initializeVisionWorker()
+    } catch (error) {
+      if (session !== drivingSession) return
+      const message = error instanceof Error ? error.message : 'Could not initialize on-device detection.'
+      drivingStatus.textContent = `${message} GPS-based mapped alerts may still work.`
+    }
+  } catch (error) {
+    if (session !== drivingSession) return
+    const message = error instanceof Error ? error.message : 'Driving Mode could not be started.'
+    drivingStatus.textContent = message
+    drivingToggle.textContent = 'Start Driving Mode'
+  } finally {
+    if (session === drivingSession) drivingToggle.disabled = false
+  }
+}
+
+function stopDrivingMode(stopCameraToo = false): void {
+  if (!drivingModeActive && !visionWorker) return
+  drivingSession += 1
+  drivingModeActive = false
+  drivingToggle.disabled = false
+  drivingToggle.textContent = 'Start Driving Mode'
+  sensorToggle.disabled = false
+  if (hazardLookupController) hazardLookupController.abort()
+  hazardLookupController = null
+  hazardLookupInFlight = false
+  const stoppedDrivingLocation = drivingLocationStarted && locationWatchId !== null
+  if (drivingLocationStarted && locationWatchId !== null) {
+    navigator.geolocation.clearWatch(locationWatchId)
+    locationWatchId = null
+  }
+  drivingLocationStarted = false
+  if (stoppedDrivingLocation) {
+    setSensorStatus('Driving Mode ended. GPS is off; enable phone sensors to start it separately.')
+  }
+  if (wakeLock) {
+    void wakeLock.release().catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : 'Could not release the screen wake lock.'
+      drivingStatus.textContent = message
+    })
+    wakeLock = null
+  }
+  initializationReject?.(new Error('Driving Mode was stopped while models were loading.'))
+  initializationResolve = null
+  initializationReject = null
+  if (initializationTimeout !== null) window.clearTimeout(initializationTimeout)
+  initializationTimeout = null
+  visionWorker?.terminate()
+  visionWorker = null
+  availableModels = []
+  modelLoadErrors = []
+  workerBusy = false
+  latestDetections.clear()
+  clearHazardOverlay()
+  if ('speechSynthesis' in window) window.speechSynthesis.cancel()
+  if (hazardAlertTimeout !== null) window.clearTimeout(hazardAlertTimeout)
+  hazardAlertTimeout = null
+  hazardAlert.classList.remove('is-active')
+  roadHazards = []
+  latestRoadPosition = null
+  lastHazardLookupPosition = null
+  roadHazardAlertedAt.clear()
+  classAlertedAt.clear()
+  roadHazardStatus.textContent = 'Mapped speed-bump alerts are off.'
+  drivingStatus.textContent = 'Driving Mode is off. Start it only after mounting the phone securely.'
+  updateVisionLoop()
+  if (stopCameraToo && cameraStream) stopCamera()
+}
+
+drivingToggle.addEventListener('click', () => {
+  if (drivingModeActive) {
+    stopDrivingMode()
+  } else {
+    void startDrivingMode()
+  }
+})
+
+function registerServiceWorker(): void {
+  if (!('serviceWorker' in navigator)) {
+    drivingStatus.textContent = 'Offline app caching is unsupported. First use downloads about 31 MiB of models plus the ~14 MiB runtime.'
+    return
+  }
+  navigator.serviceWorker.addEventListener(
+    'message',
+    (event: MessageEvent<{ type?: string; message?: string }>) => {
+      if (event.data.type === 'model-cache-error') {
+        drivingStatus.textContent = event.data.message ?? 'A model could not be cached for offline use.'
+      }
+    },
+  )
+  const appBaseUrl = new URL(import.meta.env.BASE_URL, window.location.origin)
+  void navigator.serviceWorker
+    .register(new URL('sw.js', appBaseUrl).href, { scope: import.meta.env.BASE_URL })
+    .catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : 'Service worker registration failed.'
+      drivingStatus.textContent = `Offline caching could not be enabled: ${message}`
+    })
+}
+
+registerServiceWorker()
 
 function clearVisionOverlay(): void {
   visionContext?.clearRect(0, 0, visionOverlay.width, visionOverlay.height)
@@ -610,11 +1058,13 @@ function drawCameraFrame(context: CanvasRenderingContext2D, width: number, heigh
 }
 
 function updateVisionLoop(): void {
+  const needsLocalAnalysis = selectedViewMode === 'lane'
+  const needsModelAnalysis = drivingModeActive && availableModels.length > 0
   const shouldRun =
     cameraStream !== null &&
     detectionContext !== null &&
-    (hazardDetectionEnabled ||
-      (selectedViewMode === 'lane' && visionContext !== null))
+    (needsModelAnalysis ||
+      (needsLocalAnalysis && (selectedViewMode !== 'lane' || visionContext !== null)))
 
   if (shouldRun && detectionFrameId === null) {
     lastFrameAnalysis = 0
@@ -627,18 +1077,26 @@ function updateVisionLoop(): void {
 }
 
 function scanCameraFrame(timestamp: number): void {
-  if (!cameraStream || (!hazardDetectionEnabled && selectedViewMode !== 'lane')) {
+  const needsLocalAnalysis = selectedViewMode === 'lane'
+  const needsModelAnalysis = drivingModeActive && availableModels.length > 0
+  if (!cameraStream || (!needsLocalAnalysis && !needsModelAnalysis)) {
     detectionFrameId = null
     clearVisionOverlay()
     return
   }
+  if (!cameraFrame.clientWidth || !cameraFrame.clientHeight) {
+    detectionFrameId = window.requestAnimationFrame(scanCameraFrame)
+    return
+  }
 
-  if (
-    detectionContext &&
-    cameraFeed.readyState >= 2 &&
-    timestamp - lastFrameAnalysis >= (selectedViewMode === 'lane' ? 120 : 250)
-  ) {
-    const width = selectedViewMode === 'lane' ? 320 : 160
+  const localInterval = 120
+  const localAnalysisDue = needsLocalAnalysis && timestamp - lastFrameAnalysis >= localInterval
+  const modelAnalysisDue =
+    needsModelAnalysis &&
+    !workerBusy &&
+    timestamp - inferenceLastRequestedAt >= inferenceIntervalMs
+  if (detectionContext && cameraFeed.readyState >= 2 && (localAnalysisDue || modelAnalysisDue)) {
+    const width = selectedViewMode === 'lane' ? 480 : 320
     const height = Math.max(
       1,
       Math.round((width * cameraFrame.clientHeight) / cameraFrame.clientWidth),
@@ -647,87 +1105,17 @@ function scanCameraFrame(timestamp: number): void {
     detectionCanvas.height = height
     drawCameraFrame(detectionContext, width, height)
     const pixels = detectionContext.getImageData(0, 0, width, height).data
-    if (hazardDetectionEnabled) {
-      const pattern = findCrosswalkStripePattern(pixels, width, height)
-      setCrosswalkCandidate(pattern)
-    }
-    if (selectedViewMode === 'lane') {
+    if (localAnalysisDue && selectedViewMode === 'lane') {
       drawLaneAssistFilter(pixels, width, height)
-    } else {
+    } else if (localAnalysisDue) {
       clearVisionOverlay()
     }
-    lastFrameAnalysis = timestamp
+    if (localAnalysisDue) lastFrameAnalysis = timestamp
+    if (modelAnalysisDue) sendVisionFrame(pixels, width, height, timestamp)
   }
 
   detectionFrameId = window.requestAnimationFrame(scanCameraFrame)
 }
-
-async function startHazardDetection(): Promise<void> {
-  detectionToggle.disabled = true
-
-  if (!cameraStream) {
-    await startCamera()
-  }
-
-  if (!cameraStream) {
-    cameraMessage.textContent = 'Camera permission is required to start the crossing scan.'
-    detectionToggle.disabled = false
-    return
-  }
-
-  if (!detectionContext) {
-    detectionStatus.textContent = 'Canvas image processing is unavailable in this browser.'
-    detectionToggle.disabled = false
-    return
-  }
-
-  hazardDetectionEnabled = true
-  detectionToggle.textContent = 'Stop crossing scan'
-  detectionToggle.disabled = false
-  detectionStatus.textContent =
-    'Experimental image processing only. Possible-crossing cues are not confirmed detections.'
-  crosswalkPatternHits = 0
-  lastFrameAnalysis = 0
-  hazardAlert.classList.remove('is-active')
-  hazardAlert.classList.remove('is-candidate')
-  hazardAlertText.textContent = 'SCANNING FOR ROAD STRIPE PATTERNS'
-  hazardAlert.classList.add('is-monitoring')
-  updateVisionLoop()
-}
-
-function stopHazardDetection(): void {
-  hazardDetectionEnabled = false
-  detectionToggle.textContent = 'Start crossing scan'
-  detectionStatus.textContent =
-    'Fog and night modes are visual adjustments. Lane Vision Assist highlights image edges; it does not identify lane boundaries.'
-  hazardAlert.classList.remove('is-active', 'is-monitoring', 'is-candidate')
-  hazardAlertText.textContent = 'HAZARD DETECTION OFF'
-  requireElement<HTMLDivElement>('#crosswalk-box').classList.remove('is-visible')
-  crosswalkPatternHits = 0
-  updateVisionLoop()
-}
-
-detectionToggle.addEventListener('click', () => {
-  if (hazardDetectionEnabled) {
-    stopHazardDetection()
-  } else {
-    void startHazardDetection()
-  }
-})
-
-document.querySelectorAll<HTMLButtonElement>('[data-hazard]').forEach((button) => {
-  button.addEventListener('click', () => {
-    const label = button.dataset.hazard
-    if (!label) return
-
-    announceHazard(label)
-    document.querySelectorAll<HTMLButtonElement>('[data-hazard]').forEach((control) => {
-      control.classList.remove('is-testing')
-    })
-    button.classList.add('is-testing')
-    window.setTimeout(() => button.classList.remove('is-testing'), 1800)
-  })
-})
 
 document.querySelector<HTMLButtonElement>('#voice-test')?.addEventListener('click', () => {
   if (!('speechSynthesis' in window)) {
@@ -738,7 +1126,7 @@ document.querySelector<HTMLButtonElement>('#voice-test')?.addEventListener('clic
   const announcement = new SpeechSynthesisUtterance('Roadwise voice test. Please keep your attention on the road.')
   announcement.rate = 0.95
   announcement.onend = () => {
-    voiceStatus.textContent = 'Voice test complete. Automatic alerts are not connected.'
+    voiceStatus.textContent = 'Voice test complete. Driving Mode alerts are experimental.'
   }
   announcement.onerror = () => {
     voiceStatus.textContent = 'Voice playback failed. Check your device audio settings.'

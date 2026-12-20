@@ -1,0 +1,70 @@
+Road Sign YOLOX-Tiny
+Copyright 2026 インフラインテリジェンス (Infra Intelligence)
+
+この重みとコードは Apache License 2.0 で公開します（LICENSE を参照）。
+The weights and code are released under the Apache License 2.0 (see LICENSE).
+
+Network architecture: YOLOX-Tiny
+  Z. Ge, S. Liu, F. Wang, Z. Li, J. Sun. "YOLOX: Exceeding YOLO Series in 2021." arXiv:2107.08430
+  The official YOLOX implementation is Copyright (c) Megvii Inc. and is released under the Apache License 2.0
+  (https://github.com/Megvii-BaseDetection/YOLOX).
+  model.py was written for this model with PyTorch and torchvision. It follows the structure and
+  module names of the official implementation so that the same architecture is reproduced.
+  No pretrained weights were used; training started from random initialization.
+
+Libraries used by model.py: PyTorch and torchvision (BSD-3-Clause), NumPy (BSD-3-Clause), Pillow (MIT-CMU).
+
+Training data:
+  Contains imagery from Mapillary contributors, licensed CC BY-SA 4.0
+  https://www.mapillary.com/
+  The model was trained on street-level images in Japan contributed to Mapillary
+  (license: CC BY-SA 4.0, https://creativecommons.org/licenses/by-sa/4.0/).
+  The images and their labels are NOT included in this release, and the images are not contained in the weights.
+  Mapillary の投稿者が CC BY-SA 4.0 で公開している日本国内の画像で学習しました。画像とラベルはこの公開物に含めていません。
+
+  Mapillary contributors whose images were used for training and validation (45):
+  aHS
+  alt9800
+  bunpai
+  caesium
+  ChenJJ
+  doorei
+  drivephotograph
+  dronegrammer
+  filipb
+  furuchin
+  geomgis
+  gwalker7
+  harimawood
+  haroharo
+  hayashi
+  higa4
+  hiro_kobayashi
+  irvinfly
+  kojiroucircle
+  Kumazou
+  lvl5
+  mapconcierge
+  marikocco
+  mitz
+  musashino5
+  mzaki
+  nacchu2525
+  nashitakahashi
+  Neo0717
+  nishiokya
+  nozon
+  okadatsuneo
+  osapon
+  parond
+  prika_jagaimo
+  rsnaru
+  tadanet3
+  takayuki
+  tanigoo
+  tm3594
+  tsuruhama
+  watalucky
+  wdolphin
+  yaritsusozai
+  yasunari
