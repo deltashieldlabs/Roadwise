@@ -1,6 +1,14 @@
 import './style.css'
 import { applyEdgeAssistFilter } from './edge-filter'
 import {
+  IMPACT_MAX_GPS_ACCURACY_METERS,
+  IMPACT_MAX_GPS_FIX_AGE_MS,
+  IMPACT_MIN_SPEED_METERS_PER_SECOND,
+  isImpactGpsFixEligible,
+  RoadImpactDetector,
+  type MotionVector,
+} from './impact-detector'
+import {
   fetchNearbyRoadHazards,
   findApproachingHazards,
   haversineDistanceMeters,
@@ -93,6 +101,7 @@ app.innerHTML = `
               <button class="view-button" type="button" data-view-mode="fog" aria-pressed="false">Fog Vision Assist</button>
               <button class="view-button" type="button" data-view-mode="lane" aria-pressed="false">Lane Vision Assist</button>
               <button class="view-button" type="button" data-view-mode="night" aria-pressed="false">Night Vision Assist</button>
+              <button class="view-button" type="button" data-view-mode="night-ir" aria-pressed="false">Night Vision IR</button>
             </div>
           </div>
           <p id="camera-message" class="inline-message" role="status">Camera is off. Start it when the phone is safely mounted.</p>
@@ -115,7 +124,7 @@ app.innerHTML = `
             </div>
             <div>
               <strong>Experimental camera + map assists</strong>
-              <p>Driving Mode adds on-device pothole and broad road-sign detection plus mapped speed-bump alerts. All results are experimental.</p>
+              <p>Driving Mode adds experimental camera and map alerts, plus motion-based possible-impact alerts. Speed bumps, rough pavement, or phone movement can also cause false alerts.</p>
             </div>
           </div>
 
@@ -132,6 +141,7 @@ app.innerHTML = `
 
           <button id="sensor-toggle" class="button button-secondary" type="button">Enable phone sensors</button>
           <p id="sensor-message" class="inline-message" role="status">GPS and motion access are optional and only requested when enabled.</p>
+          <p id="impact-status" class="inline-message" role="status" aria-live="polite">Possible-impact alerts need Driving Mode, motion permission, a fresh GPS fix, and speed above 14 km/h. A jolt is not proof of a pothole.</p>
           <p id="road-hazard-status" class="inline-message" role="status" aria-live="polite">Mapped speed-bump alerts are off.</p>
 
           <div class="voice-row">
@@ -210,6 +220,7 @@ const viewModeLabel = requireElement<HTMLSpanElement>('#view-mode-label')
 const viewModeNote = requireElement<HTMLParagraphElement>('#view-mode-note')
 const sensorToggle = requireElement<HTMLButtonElement>('#sensor-toggle')
 const sensorMessage = requireElement<HTMLParagraphElement>('#sensor-message')
+const impactStatus = requireElement<HTMLParagraphElement>('#impact-status')
 const gpsSpeed = requireElement<HTMLElement>('#gps-speed')
 const motionReading = requireElement<HTMLElement>('#motion-reading')
 const voiceStatus = requireElement<HTMLSpanElement>('#voice-status')
@@ -253,7 +264,7 @@ const safetyPromptCopy: Record<SafetyPrompt, { kicker: string; title: string; me
     kicker: 'DRIVING MODE SAFETY',
     title: 'Do not look at the screen while moving',
     message:
-      'Driving Mode can produce inaccurate, delayed, or missed alerts, and OpenStreetMap coverage may be incomplete. It is not a safety system. GPS may be sent to OpenStreetMap for mapped hazard lookups. Set up while parked and do not interact with the screen while driving.',
+      'Driving Mode can produce inaccurate, delayed, or missed alerts. A motion jolt may be a pothole, speed bump, or rough pavement; OpenStreetMap coverage may also be incomplete. This is not a safety system. GPS may be sent to OpenStreetMap for mapped hazard lookups. Set up while parked and do not interact with the screen while driving.',
     confirm: 'Start Driving Mode',
   },
 }
@@ -287,10 +298,34 @@ function requestSafetyConfirmation(prompt: SafetyPrompt): Promise<boolean> {
   })
 }
 
-safetyDialogConfirm.addEventListener('click', () => safetyDialog.close('continue'))
+safetyDialogConfirm.addEventListener('click', () => {
+  if (activeSafetyPrompt !== 'driving' || motionEnabled) {
+    safetyDialog.close('continue')
+    return
+  }
+
+  motionPermissionPending = true
+  safetyDialogConfirm.disabled = true
+  safetyDialogCancel.disabled = true
+  void enableMotionSensors()
+    .then((enabled) => {
+      drivingMotionOwned = enabled
+    })
+    .catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : 'Motion permission could not be requested.'
+      setSensorStatus(message)
+      drivingMotionOwned = false
+    })
+    .finally(() => {
+      motionPermissionPending = false
+      safetyDialogConfirm.disabled = false
+      safetyDialogCancel.disabled = false
+      if (safetyDialog.open) safetyDialog.close('continue')
+    })
+})
 safetyDialogCancel.addEventListener('click', () => safetyDialog.close('cancel'))
 safetyDialog.addEventListener('cancel', (event) => {
-  if (activeSafetyPrompt === 'entry') event.preventDefault()
+  if (activeSafetyPrompt === 'entry' || motionPermissionPending) event.preventDefault()
 })
 safetyDialog.addEventListener('close', () => {
   const resolve = safetyPromptResolver
@@ -321,6 +356,17 @@ let locationWatchId: number | null = null
 let motionEnabled = false
 let drivingModeActive = false
 let drivingLocationStarted = false
+let drivingMotionOwned = false
+let motionPermissionPending = false
+let latestGpsFixAt = 0
+let latestGpsAccuracyMeters: number | null = null
+let lastImpactStatusHoldUntil = 0
+let lastPossibleImpact: {
+  latitude: number
+  longitude: number
+  accuracyMeters: number
+  occurredAt: number
+} | null = null
 let visionWorker: Worker | null = null
 let availableModels: DetectionModel[] = []
 let modelLoadErrors: string[] = []
@@ -347,6 +393,7 @@ let lastFrameAnalysis = 0
 let hazardAlertTimeout: number | null = null
 let selectedViewMode = 'natural'
 const inferenceIntervalMs = 650
+const roadImpactDetector = new RoadImpactDetector()
 
 function setCameraStatus(active: boolean, message: string): void {
   cameraState.classList.toggle('is-active', active)
@@ -504,6 +551,7 @@ const viewModeNames: Record<string, string> = {
   fog: 'FOG VISION ASSIST',
   lane: 'LANE VISION ASSIST',
   night: 'NIGHT VISION ASSIST',
+  'night-ir': 'NIGHT VISION IR',
 }
 
 const viewModeNotes: Record<string, string> = {
@@ -511,12 +559,14 @@ const viewModeNotes: Record<string, string> = {
   fog: 'Fog Vision Assist adjusts contrast and brightness only; it cannot reveal obscured detail.',
   lane: 'Lane Vision Assist highlights image edges for visual contrast. It does not detect lanes or provide steering guidance.',
   night: 'Night Vision Assist boosts brightness and contrast; it is not true night vision.',
+  'night-ir': 'Night Vision IR applies a strong green low-light filter to the regular camera feed. It is not a real infrared sensor and cannot reveal detail in complete darkness.',
 }
 
 function updateCameraPreviewMode(): void {
   cameraFeed.classList.toggle('view-fog-assist', selectedViewMode === 'fog')
   cameraFeed.classList.toggle('view-lane-assist', selectedViewMode === 'lane')
   cameraFeed.classList.toggle('view-night-assist', selectedViewMode === 'night')
+  cameraFeed.classList.toggle('view-night-ir-assist', selectedViewMode === 'night-ir')
   cameraFrame.classList.toggle('is-lane-mode', selectedViewMode === 'lane' && cameraStream !== null)
 }
 
@@ -556,28 +606,155 @@ function setSensorStatus(message: string): void {
   sensorToggle.textContent = isActive ? 'Stop phone sensors' : 'Enable phone sensors'
 }
 
+async function enableMotionSensors(): Promise<boolean> {
+  if (motionEnabled) return true
+
+  const motionDevice = window.DeviceMotionEvent as
+    | (typeof DeviceMotionEvent & { requestPermission?: () => Promise<string> })
+    | undefined
+  if (!motionDevice) {
+    setSensorStatus('Motion sensing is not supported on this device. Possible-impact alerts are unavailable.')
+    return false
+  }
+
+  try {
+    const permission = motionDevice.requestPermission ? await motionDevice.requestPermission() : 'granted'
+    if (permission !== 'granted') {
+      setSensorStatus('Motion permission was not granted. Possible-impact alerts are unavailable.')
+      return false
+    }
+
+    roadImpactDetector.reset()
+    window.addEventListener('devicemotion', handleDeviceMotion)
+    motionEnabled = true
+    setSensorStatus('Motion active. Possible-impact alerts run only in Driving Mode with a valid GPS fix.')
+    return true
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Motion permission request failed.'
+    setSensorStatus(`Motion permission could not be enabled: ${message}`)
+    return false
+  }
+}
+
+function stopMotionSensors(): boolean {
+  if (!motionEnabled) return false
+  window.removeEventListener('devicemotion', handleDeviceMotion)
+  motionEnabled = false
+  roadImpactDetector.reset()
+  motionReading.innerHTML = '-- <small>m/s²</small>'
+  return true
+}
+
 function stopSensors(): void {
   if (locationWatchId !== null) {
     navigator.geolocation.clearWatch(locationWatchId)
     locationWatchId = null
   }
-  if (motionEnabled) {
-    window.removeEventListener('devicemotion', handleDeviceMotion)
-    motionEnabled = false
-  }
+  stopMotionSensors()
+  latestRoadPosition = null
+  latestGpsFixAt = 0
+  latestGpsAccuracyMeters = null
   gpsSpeed.innerHTML = '-- <small>km/h</small>'
-  motionReading.innerHTML = '-- <small>m/s²</small>'
+  updateImpactStatus(null)
   setSensorStatus('Phone sensors are off. No location or sensor readings are being used.')
 }
 
 function handleDeviceMotion(event: DeviceMotionEvent): void {
-  const acceleration = event.acceleration
-  if (!acceleration || acceleration.x === null || acceleration.y === null || acceleration.z === null) {
+  const linearAcceleration = event.acceleration
+  const hasLinearAcceleration =
+    linearAcceleration !== null &&
+    linearAcceleration.x !== null &&
+    linearAcceleration.y !== null &&
+    linearAcceleration.z !== null &&
+    [linearAcceleration.x, linearAcceleration.y, linearAcceleration.z].every(Number.isFinite)
+  const acceleration = hasLinearAcceleration ? linearAcceleration : event.accelerationIncludingGravity
+  if (
+    !acceleration ||
+    acceleration.x === null ||
+    acceleration.y === null ||
+    acceleration.z === null ||
+    ![acceleration.x, acceleration.y, acceleration.z].every(Number.isFinite)
+  ) {
     motionReading.innerHTML = '-- <small>m/s²</small>'
+    roadImpactDetector.resetSignal()
     return
   }
   const magnitude = Math.hypot(acceleration.x, acceleration.y, acceleration.z)
-  motionReading.innerHTML = `${magnitude.toFixed(1)} <small>m/s²</small>`
+  motionReading.innerHTML = hasLinearAcceleration
+    ? `${magnitude.toFixed(1)} <small>m/s²</small>`
+    : '-- <small>m/s²</small>'
+
+  const position = latestRoadPosition
+  const now = Date.now()
+  const accuracyMeters = latestGpsAccuracyMeters
+  if (
+    !drivingModeActive ||
+    !motionEnabled ||
+    !position ||
+    latestGpsFixAt === 0 ||
+    !isImpactGpsFixEligible(
+      position.speedMetersPerSecond,
+      accuracyMeters,
+      performance.now() - latestGpsFixAt,
+    )
+  ) {
+    roadImpactDetector.resetSignal()
+    return
+  }
+  if (accuracyMeters === null) return
+
+  const sample: MotionVector = {
+    x: acceleration.x,
+    y: acceleration.y,
+    z: acceleration.z,
+  }
+  if (!roadImpactDetector.observe(sample, performance.now())) return
+
+  lastPossibleImpact = {
+    latitude: position.latitude,
+    longitude: position.longitude,
+    accuracyMeters,
+    occurredAt: now,
+  }
+  const accuracy = Math.round(lastPossibleImpact.accuracyMeters)
+  lastImpactStatusHoldUntil = now + 10_000
+  impactStatus.textContent = `Possible road impact near the latest GPS fix (accuracy ±${accuracy} m). Could be a pothole, speed bump, rough pavement, or phone movement; this event is not saved.`
+  announceDrivingAlert('Possible road impact. Check the road only when safely stopped.', 'sensor-impact', true)
+}
+
+function updateImpactStatus(position: RoadPosition | null): void {
+  if (!drivingModeActive || Date.now() < lastImpactStatusHoldUntil) return
+  if (!motionEnabled) {
+    impactStatus.textContent = 'Possible-impact alerts are unavailable because motion permission is off or unsupported.'
+    return
+  }
+  if (
+    !position ||
+    latestGpsFixAt === 0 ||
+    performance.now() - latestGpsFixAt < 0 ||
+    performance.now() - latestGpsFixAt > IMPACT_MAX_GPS_FIX_AGE_MS
+  ) {
+    impactStatus.textContent = 'Waiting for a fresh GPS fix before possible-impact alerts can arm.'
+    return
+  }
+  if (
+    latestGpsAccuracyMeters === null ||
+    !Number.isFinite(latestGpsAccuracyMeters) ||
+    latestGpsAccuracyMeters < 0 ||
+    latestGpsAccuracyMeters > IMPACT_MAX_GPS_ACCURACY_METERS
+  ) {
+    impactStatus.textContent = 'GPS accuracy is too low for possible-impact alerts. Motion events are being ignored.'
+    return
+  }
+  if (
+    position.speedMetersPerSecond === null ||
+    !Number.isFinite(position.speedMetersPerSecond) ||
+    position.speedMetersPerSecond < IMPACT_MIN_SPEED_METERS_PER_SECOND
+  ) {
+    impactStatus.textContent = 'Possible-impact alerts arm above 14 km/h with a fresh, accurate GPS fix.'
+    return
+  }
+  impactStatus.textContent = 'Possible-impact alerts are armed. Speed bumps, rough pavement, or phone movement can also trigger false alerts.'
 }
 
 function startLocation(): boolean {
@@ -589,9 +766,22 @@ function startLocation(): boolean {
   locationWatchId = navigator.geolocation.watchPosition(
     (position) => {
       const speed = position.coords.speed
+      latestGpsFixAt = performance.now()
+      latestGpsAccuracyMeters =
+        Number.isFinite(position.coords.accuracy) && position.coords.accuracy >= 0
+          ? position.coords.accuracy
+          : null
+      const speedKilometersPerHour =
+        speed !== null && Number.isFinite(speed) && speed >= 0 ? Math.round(speed * 3.6) : null
       gpsSpeed.innerHTML =
-        speed === null ? '-- <small>km/h</small>' : `${Math.round(speed * 3.6)} <small>km/h</small>`
-      setSensorStatus(`GPS active · accuracy ±${Math.round(position.coords.accuracy)} m. Location is not stored.`)
+        speedKilometersPerHour === null
+          ? '-- <small>km/h</small>'
+          : `${speedKilometersPerHour} <small>km/h</small>`
+      setSensorStatus(
+        latestGpsAccuracyMeters === null
+          ? 'GPS active · accuracy unavailable. Location is not stored.'
+          : `GPS active · accuracy ±${Math.round(latestGpsAccuracyMeters)} m. Location is not stored.`,
+      )
       onRoadPosition({
         latitude: position.coords.latitude,
         longitude: position.coords.longitude,
@@ -602,6 +792,10 @@ function startLocation(): boolean {
     (error) => {
       locationWatchId = null
       drivingLocationStarted = false
+      latestRoadPosition = null
+      latestGpsFixAt = 0
+      latestGpsAccuracyMeters = null
+      gpsSpeed.innerHTML = '-- <small>km/h</small>'
       const message =
         error.code === error.PERMISSION_DENIED
           ? 'Location permission was denied. Motion sensing may still be available.'
@@ -609,6 +803,7 @@ function startLocation(): boolean {
             ? 'GPS position is unavailable right now. Motion sensing may still be available.'
             : 'GPS request timed out. Motion sensing may still be available.'
       setSensorStatus(message)
+      updateImpactStatus(null)
       if (drivingModeActive) {
         roadHazardStatus.textContent = `${message} Mapped speed-bump alerts are unavailable.`
       }
@@ -619,31 +814,12 @@ function startLocation(): boolean {
 }
 
 async function startSensors(): Promise<void> {
-  let motionStarted = false
-  const motionDevice = window.DeviceMotionEvent as
-    | (typeof DeviceMotionEvent & { requestPermission?: () => Promise<string> })
-    | undefined
-
-  if (!motionDevice) {
-    setSensorStatus('Motion sensing is not supported here. Checking GPS availability.')
-  } else {
-    try {
-      const permission = motionDevice.requestPermission ? await motionDevice.requestPermission() : 'granted'
-      if (permission === 'granted') {
-        window.addEventListener('devicemotion', handleDeviceMotion)
-        motionEnabled = true
-        motionStarted = true
-      }
-    } catch {
-      setSensorStatus('Motion permission was not granted. Checking GPS availability.')
-    }
-  }
-
-  const locationStarted = startLocation()
+  const motionStarted = await enableMotionSensors()
+  const locationStarted = locationWatchId !== null || startLocation()
   if (motionStarted && locationStarted) {
-    setSensorStatus('GPS and motion active. Readings are approximate, not hazard detections.')
+    setSensorStatus('GPS and motion active. Possible-impact alerts run in Driving Mode only.')
   } else if (motionStarted) {
-    setSensorStatus('Motion active. Readings are approximate, not hazard detections.')
+    setSensorStatus('Motion active. Enable GPS and Driving Mode for possible-impact alerts.')
   } else if (locationStarted && locationWatchId !== null) {
     setSensorStatus('GPS requested. Waiting for a position fix.')
   } else if (!motionStarted && !locationStarted) {
@@ -675,6 +851,7 @@ function updateRoadHazardAlerts(position: RoadPosition): void {
 
 function onRoadPosition(position: RoadPosition): void {
   latestRoadPosition = position
+  updateImpactStatus(position)
   if (!drivingModeActive) return
 
   updateRoadHazardAlerts(position)
@@ -773,9 +950,14 @@ function drawHazardOverlay(): void {
   }
 }
 
-function announceDrivingAlert(message: string, alertKey: string): boolean {
+function announceDrivingAlert(message: string, alertKey: string, prioritize = false): boolean {
   const now = Date.now()
-  if (now - lastSpokenAlertAt < 3_000 || now - (classAlertedAt.get(alertKey) ?? 0) < 12_000) return false
+  if (
+    (!prioritize && now - lastSpokenAlertAt < 3_000) ||
+    now - (classAlertedAt.get(alertKey) ?? 0) < 12_000
+  ) {
+    return false
+  }
   lastSpokenAlertAt = now
   classAlertedAt.set(alertKey, now)
   hazardAlert.classList.add('is-active')
@@ -974,6 +1156,7 @@ async function startDrivingMode(): Promise<void> {
 
   const session = ++drivingSession
   drivingToggle.disabled = true
+  sensorToggle.disabled = true
   drivingStatus.textContent = 'Starting camera and requesting permissions…'
 
   try {
@@ -986,14 +1169,17 @@ async function startDrivingMode(): Promise<void> {
     }
 
     drivingModeActive = true
+    lastImpactStatusHoldUntil = 0
+    roadImpactDetector.reset()
     drivingToggle.textContent = 'Stop Driving Mode'
     drivingToggle.disabled = false
-    sensorToggle.disabled = true
     roadHazardStatus.textContent = 'Waiting for a GPS position to check mapped speed bumps.'
+    updateImpactStatus(latestRoadPosition)
     if (locationWatchId === null) {
       drivingLocationStarted = startLocation()
       if (!drivingLocationStarted) {
         roadHazardStatus.textContent = 'GPS is unavailable. Mapped speed-bump alerts cannot run.'
+        updateImpactStatus(null)
       }
     }
     if (latestRoadPosition) void refreshNearbyRoadHazards(latestRoadPosition)
@@ -1012,13 +1198,19 @@ async function startDrivingMode(): Promise<void> {
     const message = error instanceof Error ? error.message : 'Driving Mode could not be started.'
     drivingStatus.textContent = message
     drivingToggle.textContent = 'Start Driving Mode'
+    sensorToggle.disabled = false
+    if (drivingMotionOwned) {
+      stopMotionSensors()
+      drivingMotionOwned = false
+      setSensorStatus('Driving Mode could not start. Motion sensors enabled for it are now off.')
+    }
   } finally {
     if (session === drivingSession) drivingToggle.disabled = false
   }
 }
 
 function stopDrivingMode(stopCameraToo = false): void {
-  if (!drivingModeActive && !visionWorker) return
+  if (!drivingModeActive && !visionWorker && !drivingMotionOwned) return
   drivingSession += 1
   drivingModeActive = false
   drivingToggle.disabled = false
@@ -1033,8 +1225,15 @@ function stopDrivingMode(stopCameraToo = false): void {
     locationWatchId = null
   }
   drivingLocationStarted = false
-  if (stoppedDrivingLocation) {
-    setSensorStatus('Driving Mode ended. GPS is off; enable phone sensors to start it separately.')
+  const stoppedDrivingMotion = drivingMotionOwned && stopMotionSensors()
+  drivingMotionOwned = false
+  if (stoppedDrivingLocation || stoppedDrivingMotion) {
+    const sensorsStillActive = locationWatchId !== null || motionEnabled
+    setSensorStatus(
+      sensorsStillActive
+        ? 'Driving Mode ended. Any phone sensors enabled separately remain on.'
+        : 'Driving Mode ended. GPS and motion sensors are off.',
+    )
   }
   if (wakeLock) {
     void wakeLock.release().catch((error: unknown) => {
@@ -1065,7 +1264,13 @@ function stopDrivingMode(stopCameraToo = false): void {
   roadHazardAlertedAt.clear()
   classAlertedAt.clear()
   roadHazardStatus.textContent = 'Mapped speed-bump alerts are off.'
+  impactStatus.textContent = 'Possible-impact alerts are off. Start Driving Mode with motion permission and GPS to use them.'
   drivingStatus.textContent = 'Driving Mode is off. Start it only after mounting the phone securely.'
+  latestGpsFixAt = 0
+  latestGpsAccuracyMeters = null
+  lastImpactStatusHoldUntil = 0
+  lastPossibleImpact = null
+  roadImpactDetector.reset()
   updateVisionLoop()
   if (stopCameraToo && cameraStream) stopCamera()
 }

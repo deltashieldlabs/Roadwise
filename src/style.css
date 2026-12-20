@@ -330,6 +330,10 @@ body.camera-fullscreen-active {
   filter: brightness(1.48) contrast(1.16) saturate(0.72);
 }
 
+#camera-feed.view-night-ir-assist {
+  filter: grayscale(1) brightness(2.4) contrast(0.92) sepia(1) hue-rotate(65deg) saturate(1.6);
+}
+
 #detection-canvas {
   position: absolute;
   width: 1px;
