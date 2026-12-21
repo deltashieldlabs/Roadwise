@@ -89,7 +89,7 @@ app.innerHTML = `
 
           <div class="driving-mode-controls">
             <button id="driving-toggle" class="button button-primary" type="button">Start Driving Mode</button>
-            <p id="driving-status" class="inline-message" role="status" aria-live="polite">Starting Driving Mode requests camera and GPS. GPS is sent to OpenStreetMap’s Overpass API, whose service may process or log it; Roadwise does not store it. First use downloads about 31 MiB of models plus the ~14 MiB runtime; sign categories are unvalidated for India.</p>
+            <p id="driving-status" class="inline-message" role="status" aria-live="polite">Starting Driving Mode requests camera and GPS. Camera frames are processed on-device. GPS stays on-device unless you enable the optional map lookup below. First use downloads about 31 MiB of models plus the ~14 MiB runtime; sign categories are unvalidated for India.</p>
           </div>
           <div class="camera-controls">
             <button id="camera-toggle" class="button button-primary" type="button">
@@ -142,7 +142,14 @@ app.innerHTML = `
           <button id="sensor-toggle" class="button button-secondary" type="button">Enable phone sensors</button>
           <p id="sensor-message" class="inline-message" role="status">GPS and motion access are optional and only requested when enabled.</p>
           <p id="impact-status" class="inline-message" role="status" aria-live="polite">Possible-impact alerts need Driving Mode, motion permission, a fresh GPS fix, and speed above 14 km/h. A jolt is not proof of a pothole.</p>
-          <p id="road-hazard-status" class="inline-message" role="status" aria-live="polite">Mapped speed-bump alerts are off.</p>
+          <p id="road-hazard-status" class="inline-message" role="status" aria-live="polite">Mapped speed-bump lookup is off. No GPS coordinates are sent to OpenStreetMap.</p>
+          <label class="location-lookup-consent" for="location-lookup-consent">
+            <input id="location-lookup-consent" type="checkbox" aria-describedby="location-lookup-disclosure" />
+            <span class="location-lookup-copy">
+              <strong>Optional map-based speed-bump alerts</strong>
+              <span id="location-lookup-disclosure">Off by default. When enabled during Driving Mode, your current GPS coordinates are sent to OpenStreetMap’s Overpass API to look up nearby tagged speed bumps. Its operators may process or log requests. Camera frames are never sent. This choice resets when you reload Roadwise.</span>
+            </span>
+          </label>
 
           <div class="voice-row">
             <div>
@@ -235,6 +242,7 @@ const hazardOverlayContext = hazardOverlay.getContext('2d')
 const drivingToggle = requireElement<HTMLButtonElement>('#driving-toggle')
 const drivingStatus = requireElement<HTMLParagraphElement>('#driving-status')
 const roadHazardStatus = requireElement<HTMLParagraphElement>('#road-hazard-status')
+const locationLookupConsent = requireElement<HTMLInputElement>('#location-lookup-consent')
 const laneStatus = requireElement<HTMLParagraphElement>('#lane-status')
 const safetyDialog = requireElement<HTMLDialogElement>('#safety-dialog')
 const safetyDialogKicker = requireElement<HTMLParagraphElement>('#safety-dialog-kicker')
@@ -264,7 +272,7 @@ const safetyPromptCopy: Record<SafetyPrompt, { kicker: string; title: string; me
     kicker: 'DRIVING MODE SAFETY',
     title: 'Do not look at the screen while moving',
     message:
-      'Driving Mode can produce inaccurate, delayed, or missed alerts. A motion jolt may be a pothole, speed bump, or rough pavement; OpenStreetMap coverage may also be incomplete. This is not a safety system. GPS may be sent to OpenStreetMap for mapped hazard lookups. Set up while parked and do not interact with the screen while driving.',
+      'Driving Mode can produce inaccurate, delayed, or missed alerts. A motion jolt may be a pothole, speed bump, or rough pavement; OpenStreetMap coverage may also be incomplete. This is not a safety system. GPS is sent to OpenStreetMap only if you enable the optional map lookup. Camera frames are processed on-device and are not sent. Set up while parked and do not interact with the screen while driving.',
     confirm: 'Start Driving Mode',
   },
 }
@@ -382,6 +390,7 @@ let lastHazardLookupPosition: RoadPosition | null = null
 let lastHazardLookupAt = 0
 let hazardLookupInFlight = false
 let hazardLookupController: AbortController | null = null
+let locationLookupEnabled = false
 let roadHazards: RoadHazard[] = []
 let inferenceLastRequestedAt = 0
 let lastSpokenAlertAt = 0
@@ -779,8 +788,8 @@ function startLocation(): boolean {
           : `${speedKilometersPerHour} <small>km/h</small>`
       setSensorStatus(
         latestGpsAccuracyMeters === null
-          ? 'GPS active · accuracy unavailable. Location is not stored.'
-          : `GPS active · accuracy ±${Math.round(latestGpsAccuracyMeters)} m. Location is not stored.`,
+          ? 'GPS active · accuracy unavailable. Location stays in memory and is sent to OpenStreetMap only if map lookup is enabled.'
+          : `GPS active · accuracy ±${Math.round(latestGpsAccuracyMeters)} m. Location stays in memory and is sent to OpenStreetMap only if map lookup is enabled.`,
       )
       onRoadPosition({
         latitude: position.coords.latitude,
@@ -805,7 +814,9 @@ function startLocation(): boolean {
       setSensorStatus(message)
       updateImpactStatus(null)
       if (drivingModeActive) {
-        roadHazardStatus.textContent = `${message} Mapped speed-bump alerts are unavailable.`
+        roadHazardStatus.textContent = locationLookupEnabled
+          ? `${message} Mapped speed-bump alerts are unavailable.`
+          : `${message} Map lookup is off; no GPS coordinates are sent to OpenStreetMap.`
       }
     },
     { enableHighAccuracy: true, maximumAge: 1000, timeout: 15000 },
@@ -837,6 +848,7 @@ sensorToggle.addEventListener('click', () => {
 })
 
 function updateRoadHazardAlerts(position: RoadPosition): void {
+  if (!locationLookupEnabled) return
   const now = Date.now()
   for (const { hazard, distanceMeters } of findApproachingHazards(position, roadHazards, 5, 100)) {
     const lastAlert = roadHazardAlertedAt.get(hazard.id) ?? 0
@@ -859,7 +871,7 @@ function onRoadPosition(position: RoadPosition): void {
 }
 
 async function refreshNearbyRoadHazards(position: RoadPosition): Promise<void> {
-  if (hazardLookupInFlight || !drivingModeActive) return
+  if (!locationLookupEnabled || hazardLookupInFlight || !drivingModeActive) return
 
   const now = Date.now()
   const movedMeters = lastHazardLookupPosition
@@ -882,7 +894,7 @@ async function refreshNearbyRoadHazards(position: RoadPosition): Promise<void> {
 
   try {
     roadHazards = await fetchNearbyRoadHazards(position.latitude, position.longitude, controller.signal)
-    if (!drivingModeActive || session !== drivingSession) return
+    if (!locationLookupEnabled || !drivingModeActive || session !== drivingSession) return
     roadHazardStatus.textContent =
       roadHazards.length === 0
         ? 'No tagged speed bumps found nearby. OpenStreetMap coverage may be incomplete.'
@@ -899,6 +911,31 @@ async function refreshNearbyRoadHazards(position: RoadPosition): Promise<void> {
     }
   }
 }
+
+locationLookupConsent.addEventListener('change', () => {
+  locationLookupEnabled = locationLookupConsent.checked
+  if (!locationLookupEnabled) {
+    hazardLookupController?.abort()
+    hazardLookupController = null
+    hazardLookupInFlight = false
+    roadHazards = []
+    lastHazardLookupPosition = null
+    lastHazardLookupAt = 0
+    roadHazardAlertedAt.clear()
+    roadHazardStatus.textContent = 'Map lookup disabled. No GPS coordinates are sent to OpenStreetMap.'
+    return
+  }
+
+  if (!drivingModeActive) {
+    roadHazardStatus.textContent = 'Map lookup is enabled for this page session. GPS is sent only while Driving Mode is active.'
+    return
+  }
+
+  roadHazardStatus.textContent = latestRoadPosition
+    ? 'Map lookup enabled. Checking OpenStreetMap for nearby tagged speed bumps…'
+    : 'Map lookup enabled. Waiting for a GPS fix; no location has been sent yet.'
+  if (latestRoadPosition) void refreshNearbyRoadHazards(latestRoadPosition)
+})
 
 function clearHazardOverlay(): void {
   if (!hazardOverlayContext) return
@@ -1173,16 +1210,20 @@ async function startDrivingMode(): Promise<void> {
     roadImpactDetector.reset()
     drivingToggle.textContent = 'Stop Driving Mode'
     drivingToggle.disabled = false
-    roadHazardStatus.textContent = 'Waiting for a GPS position to check mapped speed bumps.'
+    roadHazardStatus.textContent = locationLookupEnabled
+      ? 'Waiting for a GPS position to check mapped speed bumps.'
+      : 'Mapped speed-bump lookup is off. No GPS coordinates are sent to OpenStreetMap.'
     updateImpactStatus(latestRoadPosition)
     if (locationWatchId === null) {
       drivingLocationStarted = startLocation()
       if (!drivingLocationStarted) {
-        roadHazardStatus.textContent = 'GPS is unavailable. Mapped speed-bump alerts cannot run.'
+        roadHazardStatus.textContent = locationLookupEnabled
+          ? 'GPS is unavailable. Mapped speed-bump alerts cannot run.'
+          : 'GPS is unavailable. Map lookup is off; no GPS coordinates are sent to OpenStreetMap.'
         updateImpactStatus(null)
       }
     }
-    if (latestRoadPosition) void refreshNearbyRoadHazards(latestRoadPosition)
+    if (locationLookupEnabled && latestRoadPosition) void refreshNearbyRoadHazards(latestRoadPosition)
     requestScreenWakeLock(session)
     updateVisionLoop()
 
@@ -1263,7 +1304,9 @@ function stopDrivingMode(stopCameraToo = false): void {
   lastHazardLookupPosition = null
   roadHazardAlertedAt.clear()
   classAlertedAt.clear()
-  roadHazardStatus.textContent = 'Mapped speed-bump alerts are off.'
+  roadHazardStatus.textContent = locationLookupEnabled
+    ? 'Driving Mode is off. Map lookup remains enabled for this page session.'
+    : 'Mapped speed-bump lookup is off. No GPS coordinates are sent to OpenStreetMap.'
   impactStatus.textContent = 'Possible-impact alerts are off. Start Driving Mode with motion permission and GPS to use them.'
   drivingStatus.textContent = 'Driving Mode is off. Start it only after mounting the phone securely.'
   latestGpsFixAt = 0

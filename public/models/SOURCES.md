@@ -25,3 +25,5 @@ These model files are downloaded only when Roadwise Driving Mode starts. Camera 
 ## Usage limitations
 
 The models are not a safety system and must not be used to guide steering, braking, or driving decisions. Keep attention on the road and follow posted signs and traffic rules.
+
+The worker only loads the same-origin `potholes.onnx` and `road-signs.onnx` files from the app's `models` directory. It rejects remote model URLs and checkpoint formats such as `.pt`; do not load unreviewed checkpoints directly in Roadwise.

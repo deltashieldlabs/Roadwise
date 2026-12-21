@@ -29,6 +29,10 @@ const classNames: Record<ModelName, string[]> = {
   potholes: ['Pothole', 'Road crack', 'Manhole'],
   'road-signs': ['Guide sign', 'Warning sign', 'Regulatory sign', 'Indication sign', 'Supplementary sign'],
 }
+const modelFiles: Record<ModelName, string> = {
+  potholes: 'potholes.onnx',
+  'road-signs': 'road-signs.onnx',
+}
 const persistence: Record<ModelName, DetectionPersistence> = {
   potholes: new DetectionPersistence(),
   'road-signs': new DetectionPersistence(),
@@ -40,6 +44,29 @@ ort.env.wasm.wasmPaths = { mjs: wasmModuleUrl, wasm: wasmBinaryUrl }
 
 function post(message: WorkerResponse): void {
   workerScope.postMessage(message)
+}
+
+function getTrustedModelUrl(model: ModelName, value: string): string {
+  let url: URL
+  try {
+    url = new URL(value, workerScope.location.href)
+  } catch {
+    throw new Error('Model URL is invalid.')
+  }
+
+  const expectedPath = `/models/${modelFiles[model]}`
+  if (
+    url.origin !== workerScope.location.origin ||
+    !url.pathname.endsWith(expectedPath) ||
+    url.search ||
+    url.hash
+  ) {
+    throw new Error(
+      `Rejected ${model} model URL. Only the same-origin ${expectedPath} ONNX file is supported; checkpoint files such as .pt are not supported.`,
+    )
+  }
+
+  return url.href
 }
 
 function createLetterboxedInput(
@@ -92,7 +119,8 @@ async function loadModels(modelUrls: Record<ModelName, string>): Promise<ModelNa
   for (const model of ['potholes', 'road-signs'] as const) {
     post({ type: 'status', message: `Loading ${model === 'potholes' ? 'pothole' : 'road-sign'} model…` })
     try {
-      sessions[model] = await ort.InferenceSession.create(modelUrls[model], {
+      const modelUrl = getTrustedModelUrl(model, modelUrls[model])
+      sessions[model] = await ort.InferenceSession.create(modelUrl, {
         executionProviders: ['wasm'],
         graphOptimizationLevel: 'all',
       })
